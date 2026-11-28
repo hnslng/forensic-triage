@@ -21,6 +21,17 @@ jobs:
         run: python -m pip install ".[test]"
       - name: Run automated tests
         run: python -m pytest
+      - name: Validate nginx and systemd deployment templates
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx >/dev/null
+          mkdir -p /tmp/ng/logs
+          sed "s|@WEB_PORT@|8787|g; s|/var/log/nginx/|/tmp/ng/logs/|g; s|listen 80|listen 18080|" deploy/forensic-triage-nginx.conf.in > /tmp/ng/site.conf
+          printf 'pid /tmp/ng/nginx.pid;\nerror_log /tmp/ng/logs/error.log;\nevents {}\nhttp { include /tmp/ng/site.conf; }\n' > /tmp/ng/nginx.conf
+          sudo nginx -t -c /tmp/ng/nginx.conf
+          sed "s|@RUNTIME_ROOT@|/opt/triagebox|g" deploy/forensic-triage-web.service.in > /tmp/forensic-triage-web.service
+          systemd-analyze verify /tmp/forensic-triage-web.service 2>&1 | tee /tmp/systemd-verify.txt || true
+          ! grep -Ei "unknown (key|lvalue)|failed to parse|invalid" /tmp/systemd-verify.txt
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"

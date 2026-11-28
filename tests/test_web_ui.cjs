@@ -45,6 +45,8 @@ async function setup(t, override = () => null) {
     assert.equal(request.method(), 'GET', 'Navigation must never change cases or trigger scans');
     const asset = { '/': 'index.html', '/app.js': 'app.js', '/styles.css': 'styles.css' }[url.pathname];
     if (asset) return route.fulfill({ contentType: asset.endsWith('.js') ? 'text/javascript' : asset.endsWith('.css') ? 'text/css' : 'text/html', body: fs.readFileSync(path.join(root, 'web', asset), 'utf8') });
+    // Alpha 87: the synthetic dashboard runs as an unlocked session.
+    if (url.pathname === '/api/auth/status') return route.fulfill({ json: { configured: true, authenticated: true, state: 'ok', csrf_token: 'ui-test-csrf' } });
     if (url.pathname === '/api/status') return route.fulfill({ json: { devices: [], cases: [], active_case: null, update: {} } });
     if (url.pathname === '/api/logs/recent') {
       const since = Number(url.searchParams.get('since') || 0);
@@ -808,7 +810,9 @@ test('power warning is compact and shutdown needs a deliberate second confirmati
     };
     if (url.pathname === '/api/system/power') {
       assert.equal(request.method(), 'POST');
-      assert.deepEqual(request.postDataJSON(), { action: 'poweroff' });
+      // Alpha 87: the server requires an explicit confirmation field and the session CSRF header.
+      assert.deepEqual(request.postDataJSON(), { action: 'poweroff', confirmation: 'poweroff' });
+      assert.equal(request.headers()['x-triage-csrf'], 'ui-test-csrf');
       return { status: 202, json: { action: 'poweroff', scheduled_in_seconds: 3 } };
     }
   });
@@ -2658,4 +2662,83 @@ test('metadata timestamp contribution opens explorer with the active evaluation 
   const query=new URLSearchParams(requests.filter(r=>r.path==='/api/media/10/files').at(-1).query);
   assert.equal(query.get('timestamp_filter'),'exclusive:A');assert.equal(query.get('evaluation_id'),reference.year24.evaluation_id);assert.equal(query.get('originals_only'),'1');
   assert.match(await page.locator('#inventoryTimestampFilter').textContent(),/A: ausschließlich/);
+});
+
+// Alpha 87: web unlock, session expiry and CSRF header (synthetic, no real credentials).
+function lockedSetup(t, extra = async () => null) {
+  const state = { unlocked: false, logins: [] };
+  return setup(t, async (url, request) => {
+    if (url.pathname === '/api/auth/status') return { json: state.unlocked
+      ? { configured: true, authenticated: true, state: 'ok', csrf_token: 'session-csrf' }
+      : { configured: true, authenticated: false, state: 'missing' } };
+    if (url.pathname === '/api/auth/login') {
+      state.logins.push(request.postDataJSON());
+      if (request.postDataJSON().passphrase !== 'richtig-richtig') return { status: 401, json: { error: 'Entsperrung fehlgeschlagen.', retry_after: 0 } };
+      state.unlocked = true;
+      return { json: { authenticated: true, csrf_token: 'session-csrf', expires_in: 1800 } };
+    }
+    if (url.pathname.startsWith('/api/') && !state.unlocked) assert.fail(`API request before unlock: ${url.pathname}`);
+    return extra(url, request, state);
+  }).then(result => ({ ...result, state }));
+}
+
+test('locked interface sends no data request before unlock and then resumes', async t => {
+  const { page, requests, state } = await lockedSetup(t);
+  assert.equal(await page.locator('#unlockOverlay').isVisible(), true);
+  assert.equal(requests.filter(item => item.path === '/api/status').length, 0);
+  await page.locator('#unlockPassphrase').fill('falsch-falsch');
+  await page.locator('#unlockSubmit').click();
+  await page.waitForFunction(() => document.getElementById('unlockMessage').textContent.includes('fehlgeschlagen'));
+  assert.equal(await page.locator('#unlockPassphrase').inputValue(), '');
+  await page.locator('#unlockPassphrase').fill('richtig-richtig');
+  await page.locator('#unlockSubmit').click();
+  await page.waitForFunction(() => document.getElementById('unlockOverlay').hidden);
+  await page.waitForTimeout(300);
+  assert.ok(requests.some(item => item.path === '/api/status'));
+  assert.equal(state.logins.length, 2);
+});
+
+test('expired session locks the interface with an understandable message', async t => {
+  let expire = false;
+  const { page } = await setup(t, async url => {
+    if (url.pathname === '/api/status' && expire) return { status: 401, json: { error: 'Sitzung abgelaufen. Bitte erneut entsperren.', auth_required: true, auth_state: 'expired' } };
+    return null;
+  });
+  assert.equal(await page.locator('#unlockOverlay').isHidden(), true);
+  expire = true;
+  // The retried GET intentionally waits for a new unlock, so it is not awaited here.
+  await page.evaluate(() => { refresh(false); });
+  await page.waitForFunction(() => !document.getElementById('unlockOverlay').hidden);
+  assert.match(await page.locator('#unlockMessage').innerText(), /Sitzung abgelaufen/);
+});
+
+test('mutations carry session CSRF, JSON type and the selected media identity', async t => {
+  let scanRequest;
+  const { page } = await setup(t, async (url, request) => {
+    if (url.pathname === '/api/scans') { scanRequest = request; return { status: 409, json: { error: 'Datenträgeridentität hat sich geändert. Medienliste neu laden und Medium erneut auswählen.', identity_changed: true } }; }
+    if (url.pathname === '/api/devices/refresh') return { json: { devices: [] } };
+    return null;
+  });
+  await page.evaluate(async () => {
+    devices = [{ path: '/dev/sdz', media_identity: 'kernel:abc', scan_supported: true, media_type: 'usb' }];
+    activeCaseNumber = 'TEST'; activeOperator = 'HL';
+    await fetch('/api/devices/refresh', { method: 'POST' });
+  });
+  await page.evaluate(() => runScan("/dev/sdz")).catch(() => {});
+  await page.waitForTimeout(200);
+  assert.ok(scanRequest, 'scan request was sent');
+  assert.equal(scanRequest.headers()['x-triage-csrf'], 'ui-test-csrf');
+  assert.match(scanRequest.headers()['content-type'], /application\/json/);
+  assert.equal(scanRequest.postDataJSON().expected_media_identity, 'kernel:abc');
+});
+
+test('unlock panel fits 1512, 1280, 1000 and 800 pixels', async t => {
+  const { page } = await lockedSetup(t);
+  for (const width of [1512, 1280, 1000, 800]) {
+    await page.setViewportSize({ width, height: 800 });
+    const box = await page.locator('.unlock-panel').boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width, `panel fits ${width}`);
+    const overflow = await page.locator('.unlock-panel').evaluate(node => node.scrollWidth > node.clientWidth + 1);
+    assert.equal(overflow, false);
+  }
 });

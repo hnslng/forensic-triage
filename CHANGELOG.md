@@ -2,6 +2,24 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
+## [0.2.0-alpha.87] – 2026-11-28
+
+Sicherheits- und Integritätsrelease auf Grundlage des unabhängigen Reviews zu Alpha 86. Einzelheiten: `docs/security-architecture.md`, Befundliste: `docs/AUDIT_ALPHA84_TODOS.md`.
+
+- **Sicherer Dateizugriff:** Das neue `evidence_access.EvidenceRoot` öffnet Inhalte nur deskriptorbasiert Komponente für Komponente (`O_NOFOLLOW`, gleiches Dateisystem, nur reguläre Dateien, stabile Fehlercodes). Der Container-Index für ZIP, ISO, 7z und RAR nutzt diese Schicht. Symlinks auf dem Medium können keine Dateien des Pi mehr als Beweisinhalt erscheinen lassen; in Alpha 86 war das reproduzierbar.
+- **Symlinks und Sonderobjekte** (FIFO, Socket, Gerätedatei) werden nicht mehr als reguläre Dateien oder Verzeichnisse gezählt. Sie stehen mit Linkziel, das nie verfolgt wird, in `filesystem-objects.json`. `file_count`, Dateivolumen, Kategorien und Stichworttreffer umfassen nur noch reguläre Dateien. Die Spalten von `files.csv` bleiben unverändert. Neue Zusammenfassungen tragen `scanner_security_version: 2`. Historische Sichtungen werden nicht umgeschrieben.
+- **Parserisolation:** ZIP und ISO laufen in einem eigenen Prozess mit Ressourcenlimits und ohne Schreibmöglichkeit; als root unter Linux zusätzlich ohne Netz und als `nobody`. 7-Zip liest nur den geerbten Deskriptor, ohne Netz und mit Limits. Das ist keine vollständige Sandbox, und 7-Zip läuft weiterhin privilegiert.
+- **Medienidentität:** Sie wird durchgehend gebunden: Auswahl im Browser, Server-Snapshot, Worker-Prüfung vor und nach dem Schreibschutz, gehaltene Geräteinstanz, Prüfung von Partition und Mountquelle, Abschluss-Snapshot und Erkennung von Fremd-Mounts im Host-Namespace. Bei einer Abweichung wird keine Sichtung registriert, der Fehlversuch wird auditiert und das Gerät in Quarantäne gesetzt. Die Fallakte verwendet die vom Scanner bestätigte Identität. Fehlende Seriennummern werden gekennzeichnet, nicht erfunden. Medien ganz ohne Bindungsmerkmal werden abgelehnt.
+- **Journal-Replay** wird bei ext3/ext4 (`noload`) und XFS (`norecovery`) unterbunden. Zusätzliche Mountoptionen können nur verschärfen.
+- **Web-Entsperrung:** lokale Einzelbediener-Passphrase (`forensic-triage-web-passphrase`, scrypt-Hash, kein Standardpasswort), Sitzungen mit `HttpOnly`/`SameSite=Strict`, Leerlauf- und Höchstdauer, Abmeldung, Brute-Force-Bremse pro Client und global sowie nginx-Ratenlimit. Ohne eingerichtete Passphrase bleibt die API gesperrt.
+- **Zentrale Zugriffsprüfung** für jede Route: Host, Origin und Fetch-Metadata, Sitzung, sitzungsgebundenes CSRF, Content-Type pro Route (Offline-Update bleibt `application/octet-stream`), strikte Content-Length- und JSON-Prüfung und zulässige Felder pro Route. Dazu Sicherheitsheader (`frame-ancestors`, `X-Frame-Options`, `Referrer-Policy`).
+- **Gefährliche Aktionen:** Power und Update-Installation verlangen ein ausdrückliches Bestätigungsfeld, der Offline-Upload einen Bestätigungsheader. Der aktive Fall und Fälle mit laufender Sichtung können nicht gelöscht werden. Power, Update und Scan schließen sich gegenseitig aus, und parallele Anfragen führen keine Aktion doppelt aus. Die Alpha-85-Bestätigung bei „Nicht sichern“ bleibt unverändert.
+- **Konservative systemd-Härtung** des weiterhin als root laufenden Webdienstes. Die `statx`-Auflösung erfolgt einmal pro Prozess, dadurch ist das Inventar schneller.
+- **Entsperrbildschirm im CRT-Stil**, Sperr-Schaltfläche, Behandlung abgelaufener Sitzungen und verständliche Meldungen bei Identitätswechsel und verweigertem Dateizugriff.
+- **Tests:** zusätzliche Python-Tests (Identität, Dateizugriff, Web-Sicherheit, Deployment) und Browsertests. Die CI prüft zusätzlich die nginx- und systemd-Vorlagen.
+- **Umstellung bestehender Installationen:** Nach dem Update bleibt die Oberfläche gesperrt, bis am Gerät `sudo forensic-triage-web-passphrase` ausgeführt wurde.
+- **Nicht enthalten:** Dateivorschau, inkrementelles Teilinventar, RAM-Umbau, Stichwortsemantik, B/M/C/A- und FAT-Zeitkorrekturen, Mobilgerätefunktionen und die Pi-Hardwareabnahme. Fehlendes HTTPS bleibt ein Freigabeblocker für Inhaltsvorschauen.
+
 ## [0.2.0-alpha.86] – 2026-11-01
 
 - Versionierte nachträgliche Zeitraumauswertungen ausschließlich aus gespeicherten Metadaten, mit ausdrücklicher IANA-Zeitzone, Bearbeiter, Quellprüfsummen und Audit. Atomare Veröffentlichung ohne Ersetzen früherer Versionen; Originalscanartefakte und historische Scanrecords bleiben erhalten.

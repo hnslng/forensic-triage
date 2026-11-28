@@ -1650,3 +1650,19 @@ footer button:hover { border-color: var(--acid); color: var(--acid); }
 #openPeriodEvaluation, #createPeriodEvaluation { background: var(--acid); color: #111; border-color: var(--acid); }
 .evaluation-modal { box-sizing: border-box; border: 1px solid var(--acid); background: var(--panel); color: var(--ink); padding: 18px; }
 .evaluation-modal::backdrop { background: rgba(0,0,0,.72); backdrop-filter: blur(3px); }
+
+/* Alpha 87 web unlock: same CRT palette, above every other layer. */
+.unlock-overlay { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(11, 13, 10, .94); backdrop-filter: blur(7.5px); -webkit-backdrop-filter: blur(7.5px); }
+.unlock-overlay[hidden] { display: none !important; }
+.unlock-panel { width: min(420px, 100%); display: grid; gap: 10px; padding: 24px; border: 1px solid var(--line); background: var(--panel); }
+.unlock-brand { font: 900 clamp(30px, 6vw, 44px)/.86 Arial Black, Impact, sans-serif; letter-spacing: -.06em; color: var(--ink); }
+.unlock-brand span { color: var(--acid); }
+.unlock-panel h2 { margin: 6px 0 0; color: var(--acid); font-size: 14px; letter-spacing: .14em; }
+.unlock-hint, .unlock-message { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; min-height: 1em; }
+.unlock-message.error { color: var(--danger); }
+.unlock-panel label { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .1em; }
+.unlock-panel input { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line); background: var(--ground); color: var(--ink); }
+.unlock-panel input:focus { border-color: var(--acid); }
+.unlock-panel button { min-height: 44px; border: 0; background: var(--acid); color: #111; cursor: pointer; font-size: 13px; font-weight: 950; letter-spacing: .04em; }
+.unlock-panel button:hover { background: #dafc76; }
+.unlock-panel button:disabled { opacity: .55; cursor: wait; }

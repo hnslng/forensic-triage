@@ -1,0 +1,155 @@
+# Sicherheitsarchitektur ab Alpha 87
+
+Stand: 28.11.2026 · `v0.2.0-alpha.87`. Dieses Dokument beschreibt die softwareseitig umgesetzten Schutzgrenzen und ihre Grenzen. Alle Aussagen wurden lokal unter macOS mit synthetischen Daten automatisiert geprüft. **Eine Prüfung auf dem Raspberry Pi steht aus** (Kernel, nginx, systemd, echte Medien).
+
+Legende: **nachgewiesen** = durch einen automatisierten Test belegt · **theoretisch** = Schutzwirkung aus dem Design abgeleitet, nicht praktisch angegriffen · **offen** = nicht umgesetzt.
+
+## 1. Sicherer Dateizugriff auf Beweismedien
+
+Modul `src/forensic_triage/evidence_access.py`, Klasse `EvidenceRoot`, Zugriffsschichtversion 1.
+
+- Inhalte auf dem Medium werden ausschließlich über `EvidenceRoot.open_regular(relativer_pfad)` geöffnet. Heute nutzt das nur der Container-Index. Eine spätere Dateivorschau muss dieselbe Schicht verwenden.
+- Pfadprüfung: Abgewiesen werden absolute Pfade, `..` und `.`, leere Komponenten, Backslash, NUL sowie überlange Pfade und Komponenten (Fehlercode `invalid_path`).
+- Jede Komponente wird relativ zum zuvor geöffneten Verzeichnis-Deskriptor mit `O_NOFOLLOW` geöffnet (`openat`-Semantik). Ein Symlink an beliebiger Stelle führt zu `symlink_rejected`. Ein Pfad-String wird nie zweimal aufgelöst, deshalb kann ein zwischen Prüfung und Öffnen ausgetauschter Pfadbestandteil den Zugriff nicht umlenken. Das ist **nachgewiesen**: Ein Race-Test tauscht das Verzeichnis während des Zugriffs gegen einen Symlink aus.
+- Jede geöffnete Komponente muss auf demselben Dateisystem (`st_dev`) wie die verifizierte Mount-Wurzel liegen (`outside_evidence_filesystem`).
+- Das Ziel muss eine reguläre Datei sein. FIFOs, Sockets, Gerätedateien und Verzeichnisse werden verweigert (`not_regular_file`). Das letzte Öffnen nutzt `O_NONBLOCK`, damit eine FIFO nicht blockiert.
+- Optional gilt eine Größenobergrenze (`too_large`), vorgesehen für die Vorschau.
+- Linux `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` würde dasselbe in einem Aufruf leisten. Bewusst gibt es nur eine einzige, getestete Implementierung ohne schwächeren Ausweichpfad.
+
+### Inventar-Semantik (geändert)
+
+`fast_inventory.inventory_tree` bestimmt den Objekttyp aus dem eigenen `lstat`/`statx`-Modus des Eintrags:
+
+| Objekt | Bisher (≤ Alpha 86) | Ab Alpha 87 |
+|---|---|---|
+| reguläre Datei | `files.csv`, `r/r` | unverändert |
+| Symlink auf Datei | als reguläre Datei `r/r`, Größe = Länge des Linkziels | `filesystem-objects.json`, `l/l`, Linkziel nur gelesen (`readlink`), nie verfolgt |
+| Symlink auf Verzeichnis | als Verzeichnis `d/d` | `filesystem-objects.json`, `l/l` |
+| FIFO/Socket/Gerät | als reguläre Datei | `filesystem-objects.json` mit Typ |
+
+**Dateizählung und Datenvolumen** (`file_count`, `total_file_bytes`, Kategorien, Stichworttreffer) umfassen ab Alpha 87 nur reguläre Dateien. Symlinks und Sonderobjekte erscheinen gezählt in `summary.json` (`symlink_count`, `special_object_count`, `filesystem_object_counts`) und einzeln in `filesystem-objects.json`. Ihre Namen werden derzeit **nicht** in die Stichwortsuche einbezogen. Das ist eine dokumentierte Einschränkung. Im TSK-Modus gilt dieselbe Trennung (`scanner._split_objects`). Die CSV-Spalten von `files.csv` bleiben unverändert.
+
+### Historische Containerergebnisse
+
+Sichtungen bis Alpha 86 tragen kein Feld `scanner_security_version`; ab Alpha 87 steht dort `2`, in `container-index.json` zusätzlich der Block `security`. Historische Containerindizes werden weder korrigiert noch überschrieben. Bei ihnen ist **nicht ausgeschlossen**, dass ein Containereintrag über einen Symlink von außerhalb des Mediums stammt. Ob das in einem konkreten Fall geschehen ist, lässt sich aus den gespeicherten Daten nicht belegen, und es wird auch nicht behauptet. Wer dazu Gewissheit braucht, muss erneut sichten.
+
+## 2. Containerparser-Isolation
+
+- ZIP und ISO laufen in einem eigenen Prozess (`container_parser.py`, Isolationsversion 1). Dieser Prozess erhält nur bereits geprüfte Deskriptoren (`pass_fds`), keine Pfade. Vor dem Parsen gelten:
+  - `RLIMIT_CORE=0` und `RLIMIT_FSIZE=0`: Der Prozess kann keine Dateien schreiben.
+  - Limits für `RLIMIT_CPU`, `RLIMIT_NOFILE` sowie unter Linux `RLIMIT_AS` (Standard 512 MB, `FORENSIC_TRIAGE_PARSER_MEMORY_MB`).
+  - Als root unter Linux zusätzlich: eigener Netz-Namespace (`unshare --net`), `PR_SET_NO_NEW_PRIVS` und Wechsel auf `nobody` (`FORENSIC_TRIAGE_PARSER_USER`). Scheitert der Wechsel, wird nichts geparst.
+- 7z/RAR: Das externe 7-Zip liest nur `/proc/self/fd/N` des geprüften Deskriptors, unter eigenem Netz-Namespace, mit Core-, Dateigrößen- und Speicherlimit. **7-Zip läuft weiterhin mit den Rechten des Scan-Workers (root).** Grund: Ein Rechtewechsel würde das Wiederöffnen des Deskriptorpfads für nicht allgemein lesbare Archive verhindern. Mehrteilige RAR-Archive können über den Deskriptor keine Folgevolumes finden und werden als `incomplete` gekennzeichnet.
+- Bestehende Grenzen (3 s, 50 Container, 2.000/10.000 Einträge, keine Extraktion, keine Rekursion) bleiben erhalten.
+- **Das ist keine vollständige Sandbox:** kein seccomp-Filter, keine private Dateisystemsicht. Ein ausgenutzter Parserfehler könnte weiterhin allgemein lesbare Dateien des Pi lesen.
+
+## 3. Medienidentität
+
+Module `device.py` (`identity_snapshot`, `compare_identity`, `identity_strength`, `confirm_identity`, `DeviceBinding`, `host_mounts_for`), `scanner.py`, `web.py::_post_scan`, `casefiles.py::record_scan`.
+
+1. **Auswahl:** Der Browser sendet die `media_identity` der angezeigten Medienliste mit. Diese Kennung ist an Kernel-diskseq und Boot-ID gebunden. Weicht sie von der aktuellen Erkennung ab, wird mit HTTP 409 „Datenträgeridentität hat sich geändert“ abgebrochen.
+2. **Server-Snapshot:** Erfasst werden Hersteller, Modell, Seriennummer, WWN, Kapazität, Pfad, `major:minor`, Partitionstabellentyp und -UUID, Partitionen (Pfad, `major:minor`, Start, Größe), sysfs-Topologie (USB-Port), `/dev/disk/by-id`, diskseq und Boot-ID. Danach folgt ein Abgleich mit der Discovery.
+3. **Worker:** Er erstellt einen eigenen Snapshot und vergleicht ihn mit dem erwarteten (vor dem Schreibschutz). Dann setzt er den Schreibschutz und prüft ihn, erstellt einen zweiten Snapshot und vergleicht erneut (nach dem Schreibschutz). Anschließend hält er einen Deskriptor auf genau diese Kernel-Geräteinstanz.
+4. **Prüfpunkte:** vor und nach `mmls`, Zugehörigkeit jeder Partition zum gebundenen Datenträger (`major:minor`, Start, sysfs-Elternknoten), Quelle des Mounts (`SOURCE` sowie `major:minor`/`st_dev` außer bei FUSE), nach jedem Partitionsinventar und am Abschluss ein vollständiger Snapshot. Dazu kommt eine Prüfung auf Fremd-Mounts im Host-Namespace (`/proc/1/mountinfo`).
+5. **Bei jeder Abweichung** wird die Sichtung verworfen und nicht registriert. Die technischen Nachweise (`identity.json`, `scan.log`) bleiben im Ergebnisordner. Im Audit steht `scan_failed` mit `failure_kind`, Prüfpunkt, Abweichungen, ausgewählter Identität und relativem Nachweisordner. Das Gerät wird in Quarantäne gesetzt.
+6. **Fallakte:** Maßgeblich ist die vom Scanner bestätigte Identität aus `identity.json`. Die ausgewählte und die bestätigte Identität stehen beide im Audit-Ereignis `scan_completed`.
+
+Die **Identitätsstärke** wird nie erfunden:
+
+| Stufe | Bedingung | Folge |
+|---|---|---|
+| `strong` | Seriennummer und diskseq vorhanden | Scan |
+| `instance_only` | keine Seriennummer, diskseq vorhanden | Scan, Einschränkung dokumentiert |
+| `serial_only` | Seriennummer, keine diskseq | Scan, Einschränkung dokumentiert (Wiederanstecken oder baugleiche Klone nicht unterscheidbar) |
+| `insufficient` | weder noch | Abbruch ohne Inhaltsanalyse |
+
+**Verbleibendes Race (theoretisch):** `mmls`, `fsstat` und `mount` öffnen den Gerätepfad erneut. Die Prüfpunkte davor und danach erkennen einen Wechsel. Ein Wechsel, der innerhalb eines einzelnen externen Aufrufs stattfindet und danach rückgängig gemacht wird, ist nicht vollständig ausgeschlossen. Eine Garantie von 100 % wird daher nicht behauptet. iPhone- und Android-Sichtungen sind von diesem Ablauf nicht betroffen (eigene UDID/ADB-Zuordnung).
+
+## 4. Web-API: Authentifizierung, CSRF, Content-Type
+
+Zentrale Prüfung `TriageHandler._guard()` vor jeder Route (`do_GET`, `do_POST`, `do_DELETE`, `do_PUT`/`do_PATCH`):
+
+1. Host-Whitelist, Origin = `scheme://Host`, `Sec-Fetch-Site` nicht cross-site oder same-site (`browser_access.validate_host_and_origin`). `X-Forwarded-*` wird für diese Entscheidung nie verwendet. Für die Brute-Force-Bremse zählt `X-Real-IP` nur, wenn die Anfrage von loopback (nginx) kommt.
+2. `Transfer-Encoding` wird abgewiesen, eine feste `Content-Length` ist Pflicht.
+3. Ohne Sitzung sind nur die statischen UI-Dateien sowie `GET /api/auth/status` und `POST /api/auth/login` erreichbar.
+4. Alle übrigen `/api/*`-Routen, auch unbekannte, beantworten Anfragen ohne Sitzung mit 401, ohne Falldaten zu nennen.
+5. Für jedes `POST`/`DELETE` gilt: Content-Type ist `application/json` (nur `/api/updates/offline` verlangt `application/octet-stream`), und `X-Triage-CSRF` muss dem an die Sitzung gebundenen Token entsprechen. Andernfalls antwortet der Server mit 415 bzw. 403.
+6. `_read_payload`: Die Content-Length muss numerisch sein und ein Limit pro Route einhalten. Der Body muss ein JSON-Objekt sein. Unzulässige Felder werden pro Route abgewiesen (`JSON_ROUTE_FIELDS`, `DECISION_FIELDS`).
+
+**Authentifizierung (`web_auth.py`):**
+- Eine lokale Passphrase für Einzelbedienung. Sie wird am Gerät mit `sudo forensic-triage-web-passphrase` gesetzt (nur interaktiv).
+- Gespeichert wird nur ein scrypt-Hash (`hashlib.scrypt`, N=2¹⁴, r=8, p=1, 16-Byte-Salt) in `/etc/forensic-triage/web-auth.json` mit Modus 0600. Ist die Datei für Gruppe oder Welt beschreibbar, wird ihr nicht vertraut.
+- Es gibt kein Standardpasswort. Ohne Passphrase bleibt die API gesperrt (fail closed).
+- Sitzungen: 256-Bit-Zufallstoken im Cookie `triage_session` (`HttpOnly; SameSite=Strict; Path=/`). Serverseitig werden nur SHA-256 des Tokens, ein CSRF-Token und die Ablaufzeiten gehalten. Ablauf nach 30 Minuten Inaktivität oder spätestens nach 12 Stunden. Abmelden über das Schloss-Symbol. Ein Dienstneustart meldet alle Sitzungen ab.
+- Brute-Force-Bremse: nach 3 Fehlversuchen pro Client eine exponentielle Sperre (5 s bis 15 min), global höchstens 30 Fehlversuche je 10 Minuten. Zusätzlich drosselt nginx `limit_req` die Login-Route mit 6/min, Burst 5.
+- Die Passphrase und Sitzungstoken erscheinen in keinem Log. Fehlversuche werden mit Client-Adresse protokolliert.
+
+### API-Inventar Alpha 87
+
+| Methode | Route | Zweck | Zustandsänderung | Schutz |
+|---|---|---|---|---|
+| GET | `/`, `/index.html`, `/app.js`, `/styles.css` | UI-Dateien | nein | Host/Origin; öffentlich (keine Falldaten) |
+| GET | `/api/auth/status` | Sperrstatus, CSRF der eigenen Sitzung | nein | Host/Origin |
+| POST | `/api/auth/login` | Entsperren | Sitzung anlegen | Host/Origin, JSON, Bremse, nginx-Limit |
+| POST | `/api/auth/logout` | Sperren | Sitzung beenden | Sitzung + CSRF + JSON |
+| GET | `/api/status` | Geräte, Fälle, Update, Strom | nein | Sitzung |
+| GET | `/api/cases`, `/api/cases/<nr>` | Fallregister, Fallakte | nein | Sitzung |
+| GET | `/api/cases/<nr>/report.pdf`, `/export.zip` | Exporte (aktualisieren Exportdateien) | Exportdateien neu geschrieben | Sitzung |
+| GET | `/api/media/<id>`, `/files`, `/tree`, `/container`, `/analysis` | Medienakte, Explorer | nein | Sitzung |
+| GET/POST | `/api/cases/<nr>/media/<id>/period-evaluations` | Zeitraumauswertungen | POST: neue Version | Sitzung; POST + CSRF + JSON + Feldprüfung |
+| GET | `/api/evaluation-context` | Zeitzonen, CSRF | nein | Sitzung |
+| GET | `/api/profiles`, `/api/profile` | Suchprofile | nein | Sitzung |
+| POST | `/api/profiles` | Profil speichern | ja | Sitzung + CSRF + JSON + Felder |
+| GET/POST | `/api/settings/filetypes`, `/api/settings/crypto` | Dateitypkatalog, Erkennungsregeln | POST ja (Versionskonflikt-Prüfung) | Sitzung; POST + CSRF + JSON + Felder |
+| GET | `/api/logs/recent` | Diagnose | nein | Sitzung |
+| POST | `/api/logs/mode` | Diagnosemodus | ja | Sitzung + CSRF + JSON + Felder |
+| POST | `/api/cases/start`, `/api/cases/stop` | Fallsitzung | ja | Sitzung + CSRF + JSON; Stop gesperrt während Scan |
+| POST | `/api/scans` | Sichtung | ja | wie oben + Identitätsprüfung, Sperre bei Update/Power, Fall nicht in Löschung |
+| POST | `/api/media/<id>/decision` | Entscheidung | ja | wie oben + Alpha-85-Bestätigung „Nicht sichern“ (unverändert) |
+| POST | `/api/devices/eject`, `/api/devices/refresh` | Geräteaktionen | ja | Sitzung + CSRF + JSON; Auswerfen gesperrt bei Scan/Quarantäne |
+| DELETE | `/api/cases/<nr>` | Fall entfernen (Papierkorb) | ja | Sitzung + CSRF + JSON + `confirmation`; **gesperrt für den aktiven Fall und während eines Scans dieses Falls**; parallele Löschung reserviert |
+| POST | `/api/system/power` | Neustart/Herunterfahren | ja | Sitzung + CSRF + JSON + `confirmation == action`; Sperren Scan/Fall/Update; einmalige Ausführung |
+| GET | `/api/updates` | Updatestatus | nein | Sitzung |
+| POST | `/api/updates/check`, `/install` | Online-Update | ja | Sitzung + CSRF + JSON; Install: `confirmation: "install"`, Sperren Scan/Fall/Power, Guard-Datei |
+| POST | `/api/updates/offline` | Signiertes Offline-Paket | ja | Sitzung + CSRF + `application/octet-stream` + `X-Triage-Confirm: offline-update`; Signaturprüfung im Updater unverändert |
+| PUT/PATCH | beliebig | – | – | Sitzung, dann 405 |
+
+## 5. Privilegien
+
+Der Webdienst läuft weiterhin als **root**. Begründung:
+- `blockdev --setro` und `mount`/`umount` im privaten Namespace für den Scan-Worker
+- `eject`
+- `systemd-run`/`systemctl` für Power- und Update-Aktionen
+- adb/usbmuxd-Zugriffe
+
+Umgesetzt (konservativ, auf dem Pi **nicht geprüft**):
+- `NoNewPrivileges`, `PrivateTmp`, `ProtectKernelModules`/`-Logs`/`ControlGroups`/`Clock`/`Hostname`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `RestrictNamespaces=~user`, `RestrictAddressFamilies`, `SystemCallArchitectures=native`, `UMask=0027`
+- Rechteabgabe im ZIP/ISO-Parser
+
+**Verbindlicher Folgeauftrag (Alpha 88+):** Trennung in einen unprivilegierten Webdienst und einen eng begrenzten privilegierten Gerätehelfer mit fester Befehlsliste (kein generisches sudo).
+
+## 6. Automount und Journal
+
+- Reihenfolge im Worker:
+  1. Mount-Prüfung (lsblk)
+  2. Identität
+  3. Schreibschutz Datenträger
+  4. Identität erneut
+  5. Gerätebindung
+  6. Prüfung auf Fremd-Mounts im Host-Namespace
+  7. pro Partition: Zugehörigkeit, Schreibschutz der Partition, Mount mit `ro,nosuid,nodev,noexec` und Quellprüfung
+  8. Inventar
+  9. erneute Prüfung auf Fremd-Mounts
+- Bei ext3/ext4 wird zusätzlich `noload`, bei XFS `norecovery` gesetzt, damit kein Journal-Replay stattfindet. Zusätzliche Mountoptionen sind nur aus dieser Liste zulässig.
+- Ein Fremd-Mount, etwa durch einen Desktop-Automounter, bricht die Sichtung ab (`foreign_mount`). Erkennen ist nicht gleich Verhindern: udisks2 bzw. Desktop-Automount muss auf der Box deaktiviert sein. Es wird keine Systemkonfiguration automatisch verändert.
+- Softwareseitiger Schreibschutz ersetzt keinen unabhängig geprüften Hardware-Schreibblocker. Seit Linux 5.x bricht der Kernel Schreibzugriffe auf Geräte mit `setro` nicht in allen Pfaden hart ab.
+
+## 7. Netzwerk und HTTPS
+
+nginx erlaubt unverändert loopback und die privaten IPv4-Netze. Eine Einschränkung auf das Hotspot-Netz würde ein Update ungefragt auf die produktive Netzwerkkonfiguration anwenden und ist deshalb nicht Teil dieses Releases. Private Adressen gelten seit Alpha 87 nicht mehr als Vertrauensnachweis, denn jede API-Route verlangt eine Entsperrung.
+
+**HTTPS fehlt.** Die Passphrase und das Sitzungscookie gehen im Hotspot (WPA2-verschlüsselt) und im LAN im Klartext über HTTP. **Freigabeblocker** für eine Dateivorschau und für vertrauliche Dateiinhalte: Erforderlich ist eine lokale HTTPS-Lösung mit gerätespezifischem Zertifikat, sicherer Verteilung des Fingerprints an die Clients und dem Cookie-Attribut `Secure`.
+
+## 8. Umstellung bestehender Installationen
+
+Nach einem Update auf Alpha 87 ist die Oberfläche gesperrt, bis am Gerät (SSH oder Konsole) `sudo /<runtime>/.venv/bin/forensic-triage-web-passphrase` ausgeführt wurde. Die Oberfläche zeigt bis dahin „Web-Entsperrung ist am Gerät noch nicht eingerichtet“.

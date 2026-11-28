@@ -95,6 +95,10 @@ def test_statx_metadata_reads_birth_time_without_subprocess(tmp_path, monkeypatc
     monkeypatch.setattr(fast_inventory.ctypes, "CDLL", lambda *_args, **_kwargs: Library())
     monkeypatch.setattr(fast_inventory, "run_command", lambda *_args, **_kwargs: pytest.fail("subprocess per file"))
     data = fast_inventory._stat_metadata(target)
+    # Alpha 87: the entry's own lstat mode is part of the metadata so that
+    # symlinks and special files are never inventoried as regular files.
+    mode = data.pop("mode")
+    assert stat.S_ISREG(mode)
     assert data == {"size": 9, "uid": 10, "gid": 11, "atime": 12, "mtime": 13,
                     "ctime": 14, "crtime": 15, "stat_method": "statx"}
     assert calls[0][2] & fast_inventory.AT_SYMLINK_NOFOLLOW

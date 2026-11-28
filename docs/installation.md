@@ -93,6 +93,16 @@ systemctl is-active forensic-triage-web.service
 /home/triage/forensic-triage/.venv/bin/forensic-triage-web --version
 ```
 
+### Web-Entsperrung einrichten (ab Alpha 87)
+
+Ohne Passphrase bleibt die Weboberfläche gesperrt. Der Installer fragt sie interaktiv ab. Andernfalls am Gerät (Konsole oder SSH) ausführen:
+
+```bash
+sudo /home/triage/forensic-triage/.venv/bin/forensic-triage-web-passphrase
+```
+
+Gespeichert wird nur ein scrypt-Hash in `/etc/forensic-triage/web-auth.json` (Modus 0600). Die Passphrase muss mindestens 10 Zeichen haben. Es gibt kein Standardpasswort und keine Übertragung über das Netz. Derselbe Befehl ändert die Passphrase; bestehende Sitzungen enden spätestens beim nächsten Dienstneustart. Bei Updates bestehender Installationen auf Alpha 87 ist dieser Schritt einmalig nötig. Grenzen (kein HTTPS): [Sicherheitsarchitektur](security-architecture.md).
+
 ## 3. Konfiguration anpassen
 
 Die Installation legt beim ersten Lauf an:

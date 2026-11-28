@@ -29,7 +29,11 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = parser().parse_args()
     if args.command == "scan":
-        result = scan(args.device, args.profile, args.evidence, args.results, args.expected, args.mode)
+        from .device import identity_snapshot
+        # Bind the whole CLI scan to the medium present now (Alpha 87 identity protocol).
+        expected_identity = identity_snapshot(args.device)
+        result = scan(args.device, args.profile, args.evidence, args.results, args.expected, args.mode,
+                      expected_identity=expected_identity)
         print(result)
 
 

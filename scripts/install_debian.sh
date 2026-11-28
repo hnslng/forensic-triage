@@ -217,6 +217,16 @@ fi
 systemctl restart forensic-triage-web.service
 systemctl reload nginx.service
 
+PASSPHRASE_TOOL="$PROJECT_ROOT/.venv/bin/forensic-triage-web-passphrase"
+if [[ "$("$PASSPHRASE_TOOL" --status)" != "eingerichtet" ]]; then
+  if [[ -t 0 ]]; then
+    echo "Web-Entsperrung einrichten (Passphrase wird nur als scrypt-Hash gespeichert):"
+    "$PASSPHRASE_TOOL" || echo "WARNUNG: Web-Entsperrung nicht eingerichtet; Oberfläche bleibt gesperrt." >&2
+  else
+    echo "WARNUNG: Web-Entsperrung nicht eingerichtet. Am Gerät ausführen: sudo $PASSPHRASE_TOOL" >&2
+  fi
+fi
+
 echo
 echo "TRIAGE//BOX wurde installiert."
 echo "Version: $("$PROJECT_ROOT/.venv/bin/forensic-triage-web" --version)"

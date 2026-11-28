@@ -13,6 +13,23 @@ RestartSec=2
 KillMode=control-group
 TimeoutStopSec=10
 PrivateMounts=true
+# Alpha 87 conservative hardening. The service still runs as root because
+# block-device read-only flags, mounts, eject and power actions need it; the
+# ZIP/ISO parser drops to an unprivileged user (see docs/security-architecture.md).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictNamespaces=~user
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

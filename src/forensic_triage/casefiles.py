@@ -337,6 +337,7 @@ class CaseStore:
         operator: str,
         device_path: str,
         error: str,
+        details: dict[str, Any] | None = None,
     ) -> None:
         """Keep failed attempts visible in the append-only case audit."""
         case_number = safe_component(case_number)
@@ -369,12 +370,25 @@ class CaseStore:
                             "sighting_number": sighting_number,
                             "device_path": device_path,
                             "error": error[:1000], "scan_status": "failed", "inventory_present": False,
+                            **self._failure_details(details),
                         },
                         ensure_ascii=False,
                     ),
                 ),
             )
         self.refresh_exports(case_number)
+
+    def _failure_details(self, details: dict[str, Any] | None) -> dict[str, Any]:
+        if not details:
+            return {}
+        result = dict(details)
+        evidence = result.get("evidence_dir")
+        if evidence:
+            try:
+                result["evidence_dir"] = Path(evidence).resolve().relative_to(self.root.resolve()).as_posix()
+            except ValueError:
+                result["evidence_dir"] = None
+        return result
 
     def scan_root(self, case_number: str, sighting_number: str) -> Path:
         return self.case_path(case_number) / "media" / safe_component(sighting_number) / "scans"
@@ -389,10 +403,27 @@ class CaseStore:
         operator: str,
         device: dict[str, Any],
         result_dir: Path,
+        *,
+        require_confirmed_identity: bool = False,
     ) -> dict[str, Any]:
         summary = _scan_summary(result_dir)
         if summary.get("scan_inventory_present") is False:
             raise ValueError("Kein auswertbares Dateiinventar erstellt.")
+        selected_device = dict(device)
+        identity_path = result_dir / "identity.json"
+        identity: dict[str, Any] | None = None
+        if identity_path.is_file():
+            identity = json.loads(identity_path.read_text(encoding="utf-8"))
+            if identity.get("status") != "confirmed" or not isinstance(identity.get("confirmed"), dict):
+                raise ValueError("Datenträgeridentität nicht bestätigt; Sichtung wird nicht registriert.")
+        elif require_confirmed_identity:
+            raise ValueError("Datenträgeridentität nicht bestätigt; Sichtung wird nicht registriert.")
+        if identity is not None:
+            # The identity the scanner confirmed on the medium is authoritative for the case file.
+            confirmed = identity["confirmed"]
+            device = {**device, **{key: confirmed.get(key) for key in ("path", "vendor", "model", "size")}}
+            if not str(device.get("serial", "")).startswith("OPTICAL:"):
+                device["serial"] = confirmed.get("serial", "")
         now = utc_now()
         case_number = safe_component(case_number)
         sighting_number = safe_component(sighting_number)
@@ -453,6 +484,13 @@ class CaseStore:
                         "inventory_complete": summary.get("scan_status") == "complete",
                         "scan_error_count": summary.get("scan_error_count"),
                         "affected_partitions": summary.get("scan_affected_partitions", []),
+                        **({"identity": {
+                            "status": "confirmed",
+                            "strength": (identity.get("strength") or {}).get("level"),
+                            "selected": {key: selected_device.get(key) for key in ("path", "vendor", "model", "serial", "size", "media_identity")},
+                            "confirmed": {key: identity["confirmed"].get(key) for key in ("path", "vendor", "model", "serial", "size", "maj_min", "diskseq", "wwn", "by_id")},
+                        }} if identity is not None else {}),
+                        "scanner_security_version": summary.get("scanner_security_version", 1),
                     }, ensure_ascii=False),
                 ),
             )

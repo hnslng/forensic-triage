@@ -18,6 +18,7 @@ from .device import SafetyError, enforce_read_only
 from .period import evaluate_file_period
 from .scan_quality import InventoryErrors
 from .container_inventory import empty_catalog
+from .evidence_access import TSK_TYPE_FOR_OBJECT, object_type_for_mode
 
 
 class InventoryCleanupError(SafetyError):
@@ -47,6 +48,7 @@ class _Statx(ctypes.Structure):
 
 
 STATX_BASIC_STATS = 0x07FF
+STATX_TYPE = 0x0001
 STATX_BTIME = 0x0800
 STATX_SIZE = 0x0200
 STATX_UID = 0x0008
@@ -58,21 +60,49 @@ STATX_INVENTORY_FIELDS = STATX_SIZE | STATX_UID | STATX_GID | STATX_ATIME | STAT
 AT_SYMLINK_NOFOLLOW = 0x0100
 
 
-def _stat_metadata(path: Path) -> dict[str, Any]:
-    """Read common metadata in one Linux statx call where libc supports it."""
+_STATX_CACHE: tuple[Any, Any] | None = None
+
+
+def _statx_function():
+    """Resolve libc ``statx`` once per process (not once per file)."""
+    global _STATX_CACHE
+    factory = ctypes.CDLL
+    if _STATX_CACHE is not None and _STATX_CACHE[0] is factory:
+        return _STATX_CACHE[1]
+    function = None
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
+        libc = factory(None, use_errno=True)
         function = getattr(libc, "statx")
         function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.POINTER(_Statx)]
         function.restype = ctypes.c_int
+    except (AttributeError, OSError, TypeError, ValueError):
+        function = None
+    _STATX_CACHE = (factory, function)
+    return function
+
+
+def _stat_metadata(path: Path) -> dict[str, Any]:
+    """Read common metadata in one Linux statx call where libc supports it.
+
+    Never follows symlinks: the returned ``mode`` and timestamps describe the
+    directory entry itself, which is what the inventory documents.
+    """
+    try:
+        function = _statx_function()
+        if function is None:
+            raise AttributeError("statx unavailable")
         value = _Statx()
         result = function(-100, os.fsencode(path), AT_SYMLINK_NOFOLLOW,
                           STATX_BASIC_STATS | STATX_BTIME, ctypes.byref(value))
         if result == 0 and (value.mask & STATX_INVENTORY_FIELDS) == STATX_INVENTORY_FIELDS:
+            mode = int(value.mode)
+            if not (value.mask & STATX_TYPE) or not (mode & 0o170000):
+                mode = int(os.lstat(path).st_mode)  # never guess the object type
             btime = int(value.btime.tv_sec) if value.mask & STATX_BTIME else None
             return {"size": int(value.size), "uid": int(value.uid), "gid": int(value.gid),
                     "atime": int(value.atime.tv_sec), "mtime": int(value.mtime.tv_sec),
-                    "ctime": int(value.ctime.tv_sec), "crtime": btime, "stat_method": "statx"}
+                    "ctime": int(value.ctime.tv_sec), "crtime": btime, "stat_method": "statx",
+                    "mode": mode}
         error = ctypes.get_errno()
         if error not in (0, errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
             raise OSError(error, os.strerror(error), str(path))
@@ -81,7 +111,32 @@ def _stat_metadata(path: Path) -> dict[str, Any]:
     stat = path.stat(follow_symlinks=False)
     return {"size": stat.st_size, "uid": stat.st_uid, "gid": stat.st_gid,
             "atime": int(stat.st_atime), "mtime": int(stat.st_mtime), "ctime": int(stat.st_ctime),
-            "crtime": None, "stat_method": "os.stat"}
+            "crtime": None, "stat_method": "os.stat", "mode": int(stat.st_mode)}
+
+
+MAX_SYMLINK_TARGET_CHARS = 1024
+
+
+def _special_record(path: Path, relative: str, partition_slot: str, meta: dict[str, Any], object_type: str) -> dict[str, Any]:
+    """Document a non-regular directory entry. Its target is never opened."""
+    record: dict[str, Any] = {
+        "partition_slot": partition_slot, "path": relative, "object_type": object_type,
+        "tsk_type": TSK_TYPE_FOR_OBJECT[object_type], "source": "readonly_mount",
+        "entry_size": meta.get("size"), "uid": meta.get("uid"), "gid": meta.get("gid"),
+        "atime": meta.get("atime"), "mtime": meta.get("mtime"), "ctime": meta.get("ctime"),
+        "crtime": meta.get("crtime"), "followed": False,
+    }
+    if object_type == "symlink":
+        try:
+            # readlink reads the link entry itself; nothing is resolved or opened.
+            target = os.readlink(path)
+            record["symlink_target"] = target[:MAX_SYMLINK_TARGET_CHARS]
+            record["symlink_target_truncated"] = len(target) > MAX_SYMLINK_TARGET_CHARS
+            record["symlink_target_absolute"] = target.startswith("/")
+        except OSError as exc:
+            record["symlink_target"] = None
+            record["symlink_target_error"] = exc.strerror or "readlink fehlgeschlagen"
+    return record
 
 
 def _run(*args: str) -> str:
@@ -112,8 +167,15 @@ def partition_path_for_start(device: Path, start_sector: int) -> Path:
 
 
 def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] | None = None,
-                   read_errors: list[dict[str, Any]] | InventoryErrors | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Collect active file metadata without opening file contents."""
+                   read_errors: list[dict[str, Any]] | InventoryErrors | None = None,
+                   special_entries: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect active file metadata without opening file contents.
+
+    ``files`` contains only regular files and ``directories`` only real
+    directories. Symlinks (to files or directories), FIFOs, sockets and device
+    nodes are never followed or opened; they go to ``special_entries`` as
+    documented filesystem objects and do not count as files or file bytes.
+    """
     files: list[dict[str, Any]] = []
     directories: list[dict[str, Any]] = []
     def record_error(exc: OSError, path: Path, kind: str) -> None:
@@ -143,9 +205,22 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
                 read_errors.root_read = True
             else:
                 read_errors.successful_entries += 1
+        real_dirnames = []
         for name in sorted(dirnames):
             path = current_path / name
             relative = path.relative_to(root).as_posix()
+            # os.walk lists symlinks to directories in dirnames; never treat
+            # them as directories of the medium (they are not descended into).
+            try:
+                if os.path.islink(path):
+                    meta = _stat_metadata(path)
+                    if special_entries is not None:
+                        special_entries.append(_special_record(path, relative, partition_slot, meta, "symlink"))
+                    continue
+            except OSError as exc:
+                record_error(exc, path, "directory")
+                continue
+            real_dirnames.append(name)
             directories.append(
                 {
                     "partition_slot": partition_slot,
@@ -155,6 +230,7 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
                     "source": "readonly_mount",
                 }
             )
+        dirnames[:] = real_dirnames
         for name in sorted(filenames):
             path = current_path / name
             relative = path.relative_to(root).as_posix()
@@ -165,6 +241,11 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
                 continue
             if isinstance(read_errors, InventoryErrors):
                 read_errors.successful_entries += 1
+            object_type = object_type_for_mode(int(stat.get("mode", 0o100000)))
+            if object_type != "regular":
+                if special_entries is not None:
+                    special_entries.append(_special_record(path, relative, partition_slot, stat, object_type))
+                continue
             extension, category = classify(relative)
             record = {
                     "partition_slot": partition_slot,
@@ -189,11 +270,50 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
     return files, directories
 
 
+MOUNT_BASE_OPTIONS = "ro,nosuid,nodev,noexec"
+
+
+def _verify_mount_source(mount_info: dict[str, Any], mountpoint: Path, expected_source: str) -> None:
+    """The mounted filesystem must come from exactly the verified partition node."""
+    from .device import IdentityMismatchError
+
+    def majmin(value: int) -> str:
+        return f"{os.major(value)}:{os.minor(value)}"
+
+    problems = []
+    source = str(mount_info.get("source") or "")
+    try:
+        observed_source = majmin(os.stat(source).st_rdev) if source.startswith("/dev/") else None
+    except OSError:
+        observed_source = None
+    if observed_source != expected_source:
+        problems.append({"field": "mount_source", "expected": expected_source, "observed": observed_source or source})
+    # Kernel block filesystems report the partition as st_dev; FUSE (e.g.
+    # ntfs-3g) uses an anonymous device number, so only SOURCE applies there.
+    if not str(mount_info.get("fstype", "")).startswith("fuse"):
+        for field, value in (("mount_majmin", str(mount_info.get("maj:min") or "")),
+                             ("mount_root_dev", majmin(os.stat(mountpoint).st_dev))):
+            if value != expected_source:
+                problems.append({"field": field, "expected": expected_source, "observed": value})
+    if problems:
+        raise IdentityMismatchError("mount", problems)
+ALLOWED_EXTRA_MOUNT_OPTIONS = {"noload", "norecovery"}
+
+
 def readonly_mount_inventory(
     partition_device: Path, partition_slot: str, container_limits: ContainerLimits | None = None,
-    case_period: dict[str, Any] | None = None,
+    case_period: dict[str, Any] | None = None, *, expected_source: str | None = None,
+    extra_options: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """Mount an already read-only partition defensively, inventory, and unmount."""
+    """Mount an already read-only partition defensively, inventory, and unmount.
+
+    ``expected_source`` (``major:minor``) binds the verified mount to the exact
+    partition node checked by the caller; ``extra_options`` may only add
+    journal-replay suppression (``noload``/``norecovery``), never weaken ``ro``.
+    """
+    extras = [item for item in extra_options.split(",") if item]
+    if any(item not in ALLOWED_EXTRA_MOUNT_OPTIONS for item in extras):
+        raise SafetyError(f"unzulässige Mountoption: {extra_options}")
     if os.geteuid() != 0:
         raise SafetyError("root privileges are required for read-only mount inventory")
     # Verify the exact block node that will be mounted, including child partitions.
@@ -202,12 +322,14 @@ def readonly_mount_inventory(
     mounted = False
     files, directories, mount_info, containers = [], [], {}, empty_catalog()
     try:
+        requested_options = ",".join([MOUNT_BASE_OPTIONS, *extras])
         run_command(
-            ["mount", "-o", "ro,nosuid,nodev,noexec", str(partition_device), str(mountpoint)],
+            ["mount", "-o", requested_options, str(partition_device), str(mountpoint)],
         )
         mounted = True
         info = json.loads(
-            _run("findmnt", "--json", "--mountpoint", str(mountpoint), "--output", "SOURCE,FSTYPE,OPTIONS")
+            _run("findmnt", "--json", "--mountpoint", str(mountpoint), "--output",
+                 "SOURCE,FSTYPE,OPTIONS" + (",MAJ:MIN" if expected_source else ""))
         )
         filesystems = info.get("filesystems") or []
         if len(filesystems) != 1:
@@ -216,9 +338,15 @@ def readonly_mount_inventory(
         options = set(str(mount_info.get("options", "")).split(","))
         if "ro" not in options:
             raise SafetyError(f"mount is not read-only: {mount_info.get('options')}")
+        if expected_source is not None:
+            _verify_mount_source(mount_info, mountpoint, expected_source)
         read_errors = InventoryErrors()
-        files, directories = inventory_tree(mountpoint, partition_slot, case_period, read_errors)
+        special_entries: list[dict[str, Any]] = []
+        files, directories = inventory_tree(mountpoint, partition_slot, case_period, read_errors,
+                                            special_entries=special_entries)
         mount_info.update(read_errors.snapshot())
+        mount_info["filesystem_objects"] = special_entries
+        mount_info["mount_options_requested"] = requested_options
         try:
             containers = index_containers(mountpoint, files, partition_slot, container_limits)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:

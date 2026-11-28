@@ -11,7 +11,15 @@ Im Fenster `UPDATES` kann ein aktiver Fall über `FALL … BEENDEN` direkt beend
 1. Scanner-System starten.
 2. Webdienststatus prüfen.
 3. Lokalen Bildschirm oder freigegebene Netzwerkverbindung verwenden.
-4. Dashboard öffnen.
+4. Dashboard öffnen und mit der Geräte-Passphrase **entsperren** (ab Alpha 87).
+
+Ohne Entsperrung zeigt die Oberfläche keine Falldaten, Dateinamen, Gerätekennungen oder Einstellungen. Nach 30 Minuten ohne Bedienung oder spätestens nach 12 Stunden erscheint „Sitzung abgelaufen.“; danach erneut entsperren. Das Schloss-Symbol neben dem Power-Symbol sperrt sofort. Nach mehreren Fehlversuchen wartet die Box zunehmend länger. Meldet die Oberfläche „Web-Entsperrung ist am Gerät noch nicht eingerichtet“, muss die Passphrase zuerst am Gerät gesetzt werden ([Installation](installation.md)).
+
+Neue Sicherheitsmeldungen:
+
+- **„Datenträgeridentität hat sich geändert.“** Das ausgewählte Medium ist nicht mehr dasselbe (getauscht, neu angesteckt oder anderes Medium am gleichen Anschluss). Es wird keine Sichtung registriert und das Gerät gesperrt. Medium abziehen, neu verbinden und erneut auswählen. Der Fehlversuch steht im Fallprotokoll.
+- **„Dateizugriff aus Sicherheitsgründen verweigert.“** Ein Archiv war kein reguläres Objekt auf dem Medium, zum Beispiel ein Symlink. Es wird nicht geöffnet. Symlinks werden in der Sichtung gezählt und mit ihrem Ziel dokumentiert, aber nie verfolgt.
+- **„Aktion während laufender Sichtung nicht zulässig.“** Löschen, Herunterfahren und Updates sind während eines Scans serverseitig gesperrt.
 
 Nach einem Pi-/Webdienst-Neustart ist **kein Fall aktiv**. Der Systemstatus zeigt „Gesperrt“ und es darf kein Scan beginnen. Beim Neuladen oder erneuten Öffnen des Browsers wird dagegen die noch aktive Sitzung des Geräts übernommen. Browser schließen oder WLAN trennen ersetzt deshalb nicht „Fall beenden“.
 

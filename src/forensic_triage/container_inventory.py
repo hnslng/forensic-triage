@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from dataclasses import dataclass
@@ -16,6 +18,8 @@ import pycdlib
 
 from .classifier import classify
 from .commands import run_command
+from .evidence_access import ACCESS_LAYER_VERSION, EvidenceAccessError, EvidenceRoot
+from .container_parser import PARSER_ISOLATION_VERSION
 
 
 SUPPORTED_CONTAINER_EXTENSIONS = {"zip": "zip", "iso": "iso", "7z": "7z", "rar": "rar"}
@@ -90,11 +94,11 @@ def _limit_reached(entries: list[dict[str, Any]], limits: ContainerLimits, total
     return len(entries) >= limits.max_entries_per_container or total + len(entries) >= limits.max_total_entries
 
 
-def _index_zip(path: Path, limits: ContainerLimits, deadline: float, total: int) -> dict[str, Any]:
+def _index_zip(source: Any, limits: ContainerLimits, deadline: float, total: int) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     encrypted = False
     truncated = False
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(source) as archive:
         for item in archive.infolist():
             if time.monotonic() >= deadline or _limit_reached(entries, limits, total):
                 truncated = True
@@ -137,14 +141,17 @@ def _join_internal(directory: object, name: object) -> str | None:
     return str(final.with_name(clean_name))
 
 
-def _index_iso(path: Path, limits: ContainerLimits, deadline: float, total: int) -> dict[str, Any]:
+def _index_iso(source: Any, limits: ContainerLimits, deadline: float, total: int) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     truncated = False
     image = pycdlib.PyCdlib()
     opened = False
     namespace_name = "unknown"
     try:
-        image.open(str(path))
+        if hasattr(source, "read"):
+            image.open_fp(source)
+        else:
+            image.open(str(source))
         opened = True
         namespace_key, namespace_name = _iso_namespace(image)
         for directory, dirnames, filenames in image.walk(**{namespace_key: "/"}):
@@ -222,8 +229,33 @@ def _seven_zip_binary() -> str | None:
     return shutil.which("7zz") or shutil.which("7z")
 
 
+def _fd_path(fd: int) -> str:
+    """Path through which a child process re-reads exactly an inherited descriptor."""
+    return f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else f"/dev/fd/{fd}"
+
+
+def _seven_zip_command(binary: str, fd: int) -> list[str]:
+    command = [binary, "l", "-slt", "-bd", "--", _fd_path(fd)]
+    unshare = shutil.which("unshare")
+    if sys.platform.startswith("linux") and unshare and os.geteuid() == 0:
+        command = [unshare, "--net", "--", *command]
+    return command
+
+
+def _limit_external_parser() -> None:  # runs in the forked child before exec
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        if sys.platform.startswith("linux"):
+            memory = _parser_memory_mb() * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
 def _index_7zip_archive(
-    path: Path, limits: ContainerLimits, deadline: float, total: int,
+    fd: int, limits: ContainerLimits, deadline: float, total: int,
 ) -> dict[str, Any]:
     binary = _seven_zip_binary()
     if binary is None:
@@ -234,12 +266,14 @@ def _index_7zip_archive(
     remaining = max(0.05, deadline - time.monotonic())
     try:
         completed = run_command(
-            [binary, "l", "-slt", "-bd", "--", str(path)],
+            _seven_zip_command(binary, fd),
             check=False,
             capture_output=True,
             timeout=remaining,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "LC_ALL": "C"},
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"},
+            pass_fds=(fd,),
+            preexec_fn=_limit_external_parser,
         )
     except subprocess.TimeoutExpired:
         return {
@@ -281,61 +315,169 @@ def _index_7zip_archive(
     return parsed
 
 
+def _parser_memory_mb() -> int:
+    try:
+        return max(64, int(os.environ.get("FORENSIC_TRIAGE_PARSER_MEMORY_MB", "512")))
+    except ValueError:
+        return 512
+
+
+def index_opened_python_container(fd: int, container_format: str, limits: ContainerLimits,
+                                  deadline: float, total: int) -> dict[str, Any]:
+    """Parse one ZIP/ISO from an inherited descriptor (runs in the parser process)."""
+    try:
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            if container_format == "zip":
+                return _index_zip(handle, limits, deadline, total)
+            if container_format == "iso":
+                return _index_iso(handle, limits, deadline, total)
+        return {"status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
+                "entries": [], "error": "Format nicht für den Parserprozess vorgesehen"}
+    except (OSError, ValueError, AttributeError, EOFError, zipfile.BadZipFile,
+            pycdlib.pycdlibexception.PyCdlibException) as exc:
+        return {"status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
+                "entries": [], "error": f"{type(exc).__name__}: {exc}"[:300]}
+    except MemoryError:
+        return {"status": "parser_resource_limit", "encrypted": False, "truncated": True,
+                "entries": [], "error": "Speicherlimit des Parserprozesses erreicht"}
+
+
+def _parser_command() -> list[str]:
+    command = [sys.executable, "-m", "forensic_triage.container_parser"]
+    unshare = shutil.which("unshare")
+    if sys.platform.startswith("linux") and unshare and os.geteuid() == 0:
+        command = [unshare, "--net", "--", *command]
+    return command
+
+
+def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimits,
+                       seconds: float, total: int) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """Index ZIP/ISO descriptors in one separate, restricted parser process."""
+    request = {
+        "items": [{"index": index, "fd": fd, "format": fmt} for index, fd, fmt in items],
+        "seconds": seconds, "total_entries": total, "memory_mb": _parser_memory_mb(),
+        "user": os.environ.get("FORENSIC_TRIAGE_PARSER_USER", "nobody"),
+        "limits": {"seconds": limits.seconds, "max_containers": limits.max_containers,
+                   "max_entries_per_container": limits.max_entries_per_container,
+                   "max_total_entries": limits.max_total_entries},
+    }
+    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
+                   "PYTHONDONTWRITEBYTECODE": "1"}
+    # Import exactly the code base of this worker (installed package or source tree).
+    environment["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    failure: dict[str, Any] = {}
+    try:
+        process = subprocess.Popen(
+            _parser_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, pass_fds=tuple(fd for _index, fd, _fmt in items), cwd="/", env=environment,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        failure = {"status": "parser_unavailable", "error": f"Parserprozess nicht startbar: {exc}"[:300]}
+        return {}, {"started": False, **failure}
+    try:
+        stdout, _stderr = process.communicate(json.dumps(request), timeout=seconds + 2.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        return {}, {"started": True, "status": "limit_reached", "timed_out": True,
+                    "error": "Zeitlimit des Parserprozesses erreicht"}
+    try:
+        response = json.loads(stdout[: 64 * 1024 * 1024] or "{}")
+    except json.JSONDecodeError:
+        response = {}
+    if process.returncode != 0 or not response.get("ok"):
+        detail = str(response.get("error") or f"Parserprozess beendet (Code {process.returncode})")
+        return {}, {"started": True, "status": "parser_failed", "error": detail[:300]}
+    results = {int(item["index"]): item for item in response.get("results", [])}
+    return results, {"started": True, **response.get("isolation", {})}
+
+
 def index_containers(
     root: Path,
     files: Iterable[dict[str, Any]],
     partition_slot: str,
     limits: ContainerLimits | None = None,
 ) -> dict[str, Any]:
-    """Index only container directory metadata, with no extraction or recursion."""
+    """Index only container directory metadata, with no extraction or recursion.
+
+    Every container is opened through :class:`EvidenceRoot`: only regular files
+    on the verified mount, never through a symlink, never outside the medium.
+    ZIP/ISO are parsed in a separate restricted process; 7z/RAR listings run
+    the external 7-Zip tool on the inherited descriptor (still privileged as
+    the scan worker, see docs/security-architecture.md).
+    """
     selected_limits = limits or ContainerLimits.from_environment()
     result = empty_catalog()
     started = time.monotonic()
     deadline = started + selected_limits.seconds
     candidates: list[tuple[str, str]] = []
     for item in files:
+        if item.get("object_type", "regular") != "regular":
+            continue
         relative = str(item.get("path", ""))
         container_format = SUPPORTED_CONTAINER_EXTENSIONS.get(str(item.get("extension", "")).casefold())
         if container_format:
             candidates.append((relative, container_format))
     result["containers_seen"] = len(candidates)
-
-    for relative, container_format in candidates:
-        if (
-            time.monotonic() >= deadline
-            or len(result["containers"]) >= selected_limits.max_containers
-            or result["entries_indexed"] >= selected_limits.max_total_entries
-        ):
-            result["status"] = "limit_reached"
-            result["truncated"] = True
-            break
-        record: dict[str, Any] = {
-            "id": f"{partition_slot}:{relative}",
-            "path": relative,
-            "partition_slot": partition_slot,
-            "format": container_format,
-            "status": "ok",
-            "encrypted": False,
-            "truncated": False,
-            "entries": [],
-        }
+    records: list[dict[str, Any]] = []
+    opened: list[tuple[int, Any, str]] = []  # (record index, OpenedEvidenceFile, format)
+    access_denied = 0
+    with EvidenceRoot(root, partition_slot=partition_slot) as evidence:
+        for relative, container_format in candidates:
+            if time.monotonic() >= deadline or len(records) >= selected_limits.max_containers:
+                result["status"] = "limit_reached"
+                result["truncated"] = True
+                break
+            record: dict[str, Any] = {
+                "id": f"{partition_slot}:{relative}", "path": relative, "partition_slot": partition_slot,
+                "format": container_format, "status": "ok", "encrypted": False, "truncated": False,
+                "entries": [],
+            }
+            records.append(record)
+            try:
+                handle = evidence.open_regular(relative)
+            except EvidenceAccessError as exc:
+                record.update(status="access_denied", **exc.as_record())
+                access_denied += 1
+                continue
+            opened.append((len(records) - 1, handle, container_format))
         try:
-            absolute = root / relative
-            if container_format == "zip":
-                indexed = _index_zip(absolute, selected_limits, deadline, int(result["entries_indexed"]))
-            elif container_format == "iso":
-                indexed = _index_iso(absolute, selected_limits, deadline, int(result["entries_indexed"]))
-            else:
-                indexed = _index_7zip_archive(
-                    absolute, selected_limits, deadline, int(result["entries_indexed"]),
+            python_items = [(index, handle.fd, fmt) for index, handle, fmt in opened if fmt in {"zip", "iso"}]
+            isolation: dict[str, Any] = {"started": False}
+            if python_items:
+                parsed, isolation = _run_python_parser(
+                    python_items, selected_limits, max(0.05, deadline - time.monotonic()), 0,
                 )
-            record.update(indexed)
-        except (
-            OSError, ValueError, AttributeError, zipfile.BadZipFile,
-            pycdlib.pycdlibexception.PyCdlibException,
-        ) as exc:
-            record["status"] = "invalid_or_unsupported"
-            record["error"] = f"{type(exc).__name__}: {exc}"[:300]
+                for index, _fd, _fmt in python_items:
+                    outcome = parsed.get(index)
+                    if outcome is None:
+                        records[index].update(status=isolation.get("status", "parser_failed"),
+                                              error=isolation.get("error", "Parserprozess ohne Ergebnis"),
+                                              truncated=bool(isolation.get("timed_out")))
+                    elif outcome.get("skipped"):
+                        records[index].update(status="limit_reached", truncated=True,
+                                              error="Containerlimit vor diesem Archiv erreicht")
+                    else:
+                        records[index].update({key: value for key, value in outcome.items() if key != "index"})
+            total = sum(len(records[index].get("entries", [])) for index, _fd, _fmt in python_items)
+            stop = any(records[index].get("truncated") for index, _fd, _fmt in python_items)
+            for index, handle, fmt in opened:
+                if fmt in {"zip", "iso"}:
+                    continue
+                if stop or time.monotonic() >= deadline or total >= selected_limits.max_total_entries:
+                    records[index].update(status="limit_reached", truncated=True,
+                                          error="Containerlimit vor diesem Archiv erreicht")
+                    stop = True
+                    continue
+                indexed = _index_7zip_archive(handle.fd, selected_limits, deadline, total)
+                records[index].update(indexed)
+                total += len(indexed.get("entries", []))
+                stop = bool(indexed.get("truncated"))
+        finally:
+            for _index, handle, _fmt in opened:
+                handle.close()
+    for record in records:
         record["entry_count"] = len(record["entries"])
         result["containers"].append(record)
         result["containers_indexed"] += 1
@@ -343,9 +485,17 @@ def index_containers(
         if record.get("truncated"):
             result["status"] = "limit_reached"
             result["truncated"] = True
-            break
 
     result["duration_seconds"] = round(time.monotonic() - started, 3)
+    result["access_denied"] = access_denied
+    result["security"] = {
+        "access_layer_version": ACCESS_LAYER_VERSION,
+        "symlinks_followed": False,
+        "descriptor_based_open": True,
+        "parser_isolation_version": PARSER_ISOLATION_VERSION,
+        "python_parser": {key: value for key, value in isolation.items() if key != "error"} if python_items else {"started": False},
+        "external_7zip_privileged": any(fmt not in {"zip", "iso"} for _i, _h, fmt in opened),
+    }
     result["policy"] = {
         "formats": ["zip", "iso", "7z", "rar"],
         "directory_metadata_only": True,

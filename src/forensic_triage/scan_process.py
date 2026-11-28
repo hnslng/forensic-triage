@@ -20,6 +20,17 @@ class ScanTimeoutError(ScanProcessError):
     """A scanner worker exceeded the configured overall deadline."""
 
 
+class ScanIdentityError(ScanProcessError):
+    """The worker refused or aborted the scan because the medium identity is not bound."""
+
+    def __init__(self, response: dict[str, Any]) -> None:
+        super().__init__(str(response.get("error") or "Datenträgeridentität hat sich geändert."))
+        self.kind = str(response.get("kind") or "identity_mismatch")
+        self.stage = response.get("stage")
+        self.mismatches = response.get("mismatches") or []
+        self.evidence_dir = response.get("evidence_dir")
+
+
 def worker_command() -> list[str]:
     """Use a private mount namespace on Linux so worker mounts cannot leak."""
     base = [sys.executable, "-m", "forensic_triage.scan_worker"]
@@ -97,6 +108,8 @@ def run_isolated_scan(
         raise ScanTimeoutError(
             f"{response.get('error')} Medium abziehen, neu verbinden und erst dann erneut versuchen."
         )
+    if response.get("identity_refused"):
+        raise ScanIdentityError(response)
     if process.returncode != 0 or not response.get("ok"):
         detail = str(response.get("error") or stderr.strip() or "Scanner-Worker fehlgeschlagen.")
         raise ScanProcessError(detail)

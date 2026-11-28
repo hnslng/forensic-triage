@@ -10,7 +10,6 @@ import logging
 import math
 import os
 import re
-import secrets
 import sqlite3
 from datetime import date
 from zoneinfo import available_timezones
@@ -32,12 +31,15 @@ from .casefiles import CaseStore
 from .commands import run_command
 from .crypto_rules import bundled_rules as bundled_crypto_rules, load_rules as load_crypto_rules, save_rules as save_crypto_rules, seed_rules as seed_crypto_rules
 from . import diagnostics as diag
-from .browser_access import validate_request
+from .browser_access import JSON, OCTET_STREAM, content_type, validate_content_type, validate_csrf, validate_host_and_origin
+from .web_auth import SESSION_COOKIE, Credential, LoginThrottle, SessionStore
+from .device import SafetyError, identity_snapshot, identity_strength
+from http.cookies import CookieError, SimpleCookie
 from .period import validate_period_submission
 from .keywords import PROFILE_ID_PATTERN, list_profiles, load_profile, save_profile
 from .iphone import discover_iphones
 from .android import discover_androids
-from .scan_process import ScanTimeoutError, run_isolated_scan
+from .scan_process import ScanIdentityError, ScanTimeoutError, run_isolated_scan
 from .settings import SettingsConflict, atomic_write, default_catalog, load_catalog, prepare_profiles, save_catalog
 
 
@@ -47,6 +49,8 @@ EVIDENCE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 OPERATOR_PATTERN = re.compile(r"^[^\x00-\x1f]{0,120}$")
 ACTIVE_DEVICES_LOCK = threading.Lock()
 ACTIVE_DEVICES: set[str] = set()
+ACTIVE_SCAN_CASES: dict[str, str] = {}
+DELETING_CASES: set[str] = set()
 QUARANTINED_DEVICES: set[str] = set()
 CASE_SESSION_LOCK = threading.Lock()
 ACTIVE_CASE_SESSION: dict[str, str] | None = None
@@ -70,6 +74,27 @@ POWER_ACTION_LOCK = threading.Lock()
 POWER_ACTION_REQUESTED = ""
 DEVICE_STATE_LOCK = threading.Lock()
 LAST_DEVICE_STATES: dict[str, dict[str, Any]] = {}
+
+
+# Accepted JSON fields per state-changing route; anything else is refused.
+JSON_ROUTE_FIELDS: dict[str, set[str]] = {
+    "/api/logs/mode": {"mode"},
+    "/api/settings/filetypes": {"categories", "base_sha256"},
+    "/api/settings/crypto": {"rules", "base_sha256"},
+    "/api/profiles": {"id", "name", "keywords"},
+    "/api/cases/start": {"case_number", "operator", "date_from", "date_to", "date_warning_acknowledged"},
+    "/api/cases/stop": set(),
+    "/api/updates/check": set(),
+    "/api/updates/install": {"confirmation"},
+    "/api/system/power": {"action", "confirmation"},
+    "/api/scans": {"case_number", "operator", "device_path", "profiles", "keywords", "expected_media_identity"},
+    "/api/devices/eject": {"device_path"},
+    "/api/devices/refresh": set(),
+    "/api/auth/logout": set(),
+}
+DECISION_FIELDS = {"decision", "reason_code", "reason_note", "operator", "evidence_number",
+                   "specialist_name", "quality_acknowledged", "quality_status"}
+OFFLINE_UPDATE_CONFIRMATION = "offline-update"
 
 
 def _device_logging_category(device: dict[str, Any]) -> str:
@@ -466,17 +491,36 @@ def active_device_paths() -> list[str]:
         return sorted(ACTIVE_DEVICES)
 
 
-def claim_device(path: str) -> bool:
+def claim_device(path: str, case_number: str = "") -> bool:
     with ACTIVE_DEVICES_LOCK:
-        if path in ACTIVE_DEVICES:
+        if path in ACTIVE_DEVICES or (case_number and case_number.casefold() in DELETING_CASES):
             return False
         ACTIVE_DEVICES.add(path)
+        ACTIVE_SCAN_CASES[path] = case_number.casefold()
         return True
 
 
 def release_device(path: str) -> None:
     with ACTIVE_DEVICES_LOCK:
         ACTIVE_DEVICES.discard(path)
+        ACTIVE_SCAN_CASES.pop(path, None)
+
+
+def begin_case_deletion(case_number: str) -> str:
+    """Reserve a case for deletion; refuse while one of its scans runs. Returns '' or an error."""
+    key = case_number.casefold()
+    with ACTIVE_DEVICES_LOCK:
+        if key in ACTIVE_SCAN_CASES.values():
+            return "Aktion während laufender Sichtung nicht zulässig."
+        if key in DELETING_CASES:
+            return "Diese Fallentfernung läuft bereits."
+        DELETING_CASES.add(key)
+    return ""
+
+
+def end_case_deletion(case_number: str) -> None:
+    with ACTIVE_DEVICES_LOCK:
+        DELETING_CASES.discard(case_number.casefold())
 
 
 def quarantine_device(path: str) -> None:
@@ -648,7 +692,12 @@ class TriageHTTPServer(ThreadingHTTPServer):
         self.update_guard_file = Path(os.environ.get(
             "FORENSIC_TRIAGE_UPDATE_GUARD_FILE", "/run/forensic-triage-update-requested",
         ))
-        self.analysis_csrf_token = secrets.token_urlsafe(32)
+        self.credential = Credential()
+        self.sessions = SessionStore(
+            idle_seconds=_env_float("FORENSIC_TRIAGE_SESSION_IDLE_SECONDS", 1800.0),
+            absolute_seconds=_env_float("FORENSIC_TRIAGE_SESSION_MAX_SECONDS", 12 * 3600.0),
+        )
+        self.login_throttle = LoginThrottle()
         self.case_store = CaseStore(casefiles_root)
         self.scan_timeout_seconds = scan_timeout_seconds
         self.command_timeout_seconds = command_timeout_seconds
@@ -662,14 +711,23 @@ class TriageHandler(BaseHTTPRequestHandler):
         # console (diag_silent): they would flood the bounded ring buffer.
         logging.info("web %s", format % args, extra={"diag_silent": True})
 
-    def _json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+    def _security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+    def _json(self, status: HTTPStatus, payload: dict[str, Any], headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -683,8 +741,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -707,7 +764,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", f'attachment; filename="TRIAGE-{safe_case}.zip"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -725,18 +782,9 @@ class TriageHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", f'attachment; filename="TRIAGE-{safe_case}-BERICHT.pdf"')
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
+        self._security_headers()
         self.end_headers()
         self.wfile.write(body)
-
-    def _analysis_access(self, mutation=False):
-        try:
-            validate_request(self.headers, self.server.analysis_csrf_token, mutation=mutation)
-            return True
-        except ValueError as exc:
-            self.close_connection = True
-            self._json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
-            return False
 
     def _metadata_request(self, route: str, *, mutation=False):
         import re
@@ -744,11 +792,10 @@ class TriageHandler(BaseHTTPRequestHandler):
         detail = re.fullmatch(r"/api/media/([1-9][0-9]*)/analysis", route)
         if route != "/api/evaluation-context" and not match and not detail:
             return False
-        if not self._analysis_access(mutation):
-            return True
+        # Host/Origin, session, Content-Type and CSRF were already enforced by _guard.
         try:
             if route == "/api/evaluation-context" and not mutation:
-                self._json(HTTPStatus.OK, {"csrf_token": self.server.analysis_csrf_token,
+                self._json(HTTPStatus.OK, {"csrf_token": self._session.csrf if self._session else "",
                     "date_policy": {"early_year": 1900, "future_year": date.today().year + 1},
                     "timezones": sorted(available_timezones())})
             elif match and mutation:
@@ -775,8 +822,138 @@ class TriageHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Metadatenauswertung nicht verfügbar; Quelle oder Ablage prüfen."})
         return True
 
-    def do_GET(self) -> None:  # noqa: N802
+    # ------------------------------------------------------------------
+    # Central access control (Alpha 87): runs before any route logic.
+    # ------------------------------------------------------------------
+    _session = None
+    _session_token = None
+
+    def _client_key(self) -> str:
+        peer = str(self.client_address[0]) if self.client_address else ""
+        if peer in {"127.0.0.1", "::1"}:
+            forwarded = (self.headers.get("X-Real-IP") or "").strip()
+            if forwarded and len(forwarded) <= 64:
+                return forwarded  # only trusted from the local nginx reverse proxy
+        return peer
+
+    def _cookie_token(self) -> str | None:
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        try:
+            cookie = SimpleCookie()
+            cookie.load(raw)
+        except CookieError:
+            return None
+        morsel = cookie.get(SESSION_COOKIE)
+        return morsel.value if morsel else None
+
+    def _deny(self, status: HTTPStatus, message: str, **extra: Any) -> bool:
+        self.close_connection = True
+        self._json(status, {"error": message, **extra})
+        return False
+
+    def _guard(self, method: str) -> bool:
         route = urlsplit(self.path).path
+        self._session = None
+        self._session_token = None
+        try:
+            validate_host_and_origin(self.headers)
+        except ValueError as exc:
+            return self._deny(HTTPStatus.FORBIDDEN, str(exc))
+        if "Transfer-Encoding" in self.headers:
+            return self._deny(HTTPStatus.LENGTH_REQUIRED, "Anfrage benötigt eine feste Content-Length.")
+        if not route.startswith("/api/"):
+            return True  # static UI assets only; they contain no case data
+        if method == "GET" and route == "/api/auth/status":
+            return True
+        if method == "POST" and route == "/api/auth/login":
+            try:
+                validate_content_type(self.headers, JSON)
+            except ValueError as exc:
+                return self._deny(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, str(exc))
+            return True
+        token = self._cookie_token()
+        session, state = self.server.sessions.get(token)
+        if session is None:
+            message = ("Sitzung abgelaufen. Bitte erneut entsperren." if state == "expired"
+                       else "TRIAGE//BOX ist gesperrt. Bitte entsperren.")
+            return self._deny(HTTPStatus.UNAUTHORIZED, message, auth_required=True, auth_state=state)
+        self._session = session
+        self._session_token = token
+        if method in {"POST", "DELETE"}:
+            expected = OCTET_STREAM if route == "/api/updates/offline" else JSON
+            try:
+                validate_content_type(self.headers, expected)
+            except ValueError as exc:
+                return self._deny(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, str(exc))
+            try:
+                validate_csrf(self.headers, session.csrf)
+            except ValueError as exc:
+                return self._deny(HTTPStatus.FORBIDDEN, str(exc), csrf_required=True)
+        return True
+
+    def _session_cookie(self, token: str, max_age: int) -> str:
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" and self._client_key() != self.client_address[0] else ""
+        return f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+
+    def _get_auth_status(self) -> None:
+        session, state = self.server.sessions.get(self._cookie_token(), touch=False)
+        payload: dict[str, Any] = {"configured": self.server.credential.configured(),
+                                   "authenticated": session is not None, "state": state}
+        if session is not None:
+            payload.update(csrf_token=session.csrf, expires_in=self.server.sessions.remaining(session))
+        self._json(HTTPStatus.OK, payload)
+
+    def _post_login(self) -> None:
+        client = self._client_key()
+        wait = self.server.login_throttle.retry_after(client)
+        if wait:
+            self._json(HTTPStatus.TOO_MANY_REQUESTS,
+                       {"error": f"Zu viele Fehlversuche. Erneut versuchen in {wait} s.", "retry_after": wait},
+                       {"Retry-After": str(wait)})
+            return
+        try:
+            payload = self._read_payload(max_bytes=4096, allowed={"passphrase"})
+        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        if not self.server.credential.configured():
+            self.server.credential.verify("")  # uniform timing
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {
+                "error": "Web-Entsperrung ist nicht eingerichtet. Am Gerät 'sudo forensic-triage-web-passphrase' ausführen.",
+                "configured": False})
+            return
+        if not self.server.credential.verify(payload.get("passphrase")):
+            delay = self.server.login_throttle.failure(client)
+            diag.event("SYSTEM", "Web-Entsperrung fehlgeschlagen", {"client": client}, level="warning")
+            self._json(HTTPStatus.UNAUTHORIZED, {"error": "Entsperrung fehlgeschlagen.", "retry_after": delay},
+                       {"Retry-After": str(delay)} if delay else None)
+            return
+        self.server.login_throttle.success(client)
+        token, session = self.server.sessions.create(client)
+        diag.event("SYSTEM", "Web-Oberfläche entsperrt", {"client": client})
+        self._json(HTTPStatus.OK, {"authenticated": True, "csrf_token": session.csrf,
+                                   "expires_in": self.server.sessions.remaining(session)},
+                   {"Set-Cookie": self._session_cookie(token, int(self.server.sessions.absolute_seconds))})
+
+    def _post_logout(self) -> None:
+        try:
+            self._read_payload()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        self.server.sessions.revoke(self._session_token)
+        diag.event("SYSTEM", "Web-Oberfläche gesperrt", {"client": self._client_key()})
+        self._json(HTTPStatus.OK, {"authenticated": False}, {"Set-Cookie": self._session_cookie("", 0)})
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._guard("GET"):
+            return
+        route = urlsplit(self.path).path
+        if route == "/api/auth/status":
+            self._get_auth_status()
+            return
         if self._metadata_request(route):
             return
         if route == "/api/status":
@@ -881,7 +1058,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         inventory_match = re.fullmatch(r"/api/media/(\d+)/files", route)
         if inventory_match:
             query = parse_qs(urlsplit(self.path).query)
-            if any(key in query for key in ("evaluation_id", "source_filter", "timestamp_filter", "hits_only", "originals_only", "analysis_view")) and not self._analysis_access():
+            if any(key in query for key in ("evaluation_id", "source_filter", "timestamp_filter", "hits_only", "originals_only", "analysis_view")) and self._session is None:
                 return
             try:
                 result = self.server.case_store.file_inventory(
@@ -959,7 +1136,15 @@ class TriageHandler(BaseHTTPRequestHandler):
         self._asset(*assets[route])
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._guard("POST"):
+            return
         route = urlsplit(self.path).path
+        if route == "/api/auth/login":
+            self._post_login()
+            return
+        if route == "/api/auth/logout":
+            self._post_logout()
+            return
         if self._metadata_request(route, mutation=True):
             return
         if route == "/api/logs/mode":
@@ -1120,6 +1305,11 @@ class TriageHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
     def _post_case_stop(self) -> None:
+        try:
+            self._read_payload()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
         if active_device_paths():
             self._json(HTTPStatus.CONFLICT, {"error": "Ein Scan läuft noch."})
             return
@@ -1136,6 +1326,10 @@ class TriageHandler(BaseHTTPRequestHandler):
         action = str(payload.get("action", ""))
         if action not in {"reboot", "poweroff"}:
             self._json(HTTPStatus.BAD_REQUEST, {"error": "UNGÜLTIGE SYSTEMAKTION"})
+            return
+        if payload.get("confirmation") != action:
+            # The dashboard asks twice; a direct API call must confirm explicitly too.
+            self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION NICHT AUSDRÜCKLICH BESTÄTIGT"})
             return
         if active_device_paths():
             self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION WÄHREND EINES SCANS GESPERRT"})
@@ -1171,7 +1365,18 @@ class TriageHandler(BaseHTTPRequestHandler):
 
     def _post_update(self, action: str) -> None:
         guard_claimed = False
+        try:
+            payload = self._read_payload()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
         if action == "install":
+            if payload.get("confirmation") != "install":
+                self._json(HTTPStatus.CONFLICT, {"error": "UPDATE-INSTALLATION NICHT AUSDRÜCKLICH BESTÄTIGT"})
+                return
+            if POWER_ACTION_REQUESTED:
+                self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
+                return
             if active_device_paths():
                 self._json(HTTPStatus.CONFLICT, {"error": "UPDATE WÄHREND EINES SCANS GESPERRT"})
                 return
@@ -1206,6 +1411,14 @@ class TriageHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"})
 
     def _post_offline_update(self) -> None:
+        if self.headers.get("X-Triage-Confirm") != OFFLINE_UPDATE_CONFIRMATION:
+            self.close_connection = True
+            self._json(HTTPStatus.CONFLICT, {"error": "OFFLINE-UPDATE NICHT AUSDRÜCKLICH BESTÄTIGT"})
+            return
+        if POWER_ACTION_REQUESTED:
+            self.close_connection = True
+            self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
+            return
         if active_device_paths():
             self.close_connection = True
             self._json(HTTPStatus.CONFLICT, {"error": "UPDATE WÄHREND EINES SCANS GESPERRT"})
@@ -1231,7 +1444,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._json(HTTPStatus.CONFLICT, {"error": "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT"})
                 return
-            length = int(self.headers.get("Content-Length", "0"))
+            length = self._content_length(self.server.offline_update_max_bytes)
             if not 1 <= length <= self.server.offline_update_max_bytes:
                 self.close_connection = True
                 maximum = self.server.offline_update_max_bytes // (1024 * 1024)
@@ -1279,23 +1492,49 @@ class TriageHandler(BaseHTTPRequestHandler):
                 self.server.update_guard_file.unlink(missing_ok=True)
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if not self._guard("DELETE"):
+            return
         route = urlsplit(self.path).path
         case_match = re.fullmatch(r"/api/cases/([^/]+)", route)
         if not case_match:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        reserved = ""
         try:
             payload = self._read_payload()
             case_number = case_match.group(1)
             if str(payload.get("confirmation", "")) != case_number:
                 self._json(HTTPStatus.CONFLICT, {"error": "Fallentfernung wurde nicht eindeutig bestätigt."})
                 return
-            result = self.server.case_store.archive_case(case_number)
+            detail = self.server.case_store.case_detail(case_number)
+            if detail is None:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Fallakte nicht gefunden."})
+                return
+            canonical = str(detail["case"]["case_number"])
+            active = active_case_session()
+            if active and str(active.get("case_number", "")).casefold() == canonical.casefold():
+                self._json(HTTPStatus.CONFLICT, {"error": "Aktiver Fall kann nicht entfernt werden. Fall zuerst beenden."})
+                return
+            refusal = begin_case_deletion(canonical)
+            if refusal:
+                self._json(HTTPStatus.CONFLICT, {"error": refusal})
+                return
+            reserved = canonical
+            result = self.server.case_store.archive_case(canonical)
             self._json(HTTPStatus.OK, result)
         except KeyError as exc:
             self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-        except ValueError as exc:
+        except (ValueError, json.JSONDecodeError) as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        finally:
+            if reserved:
+                end_case_deletion(reserved)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        if self._guard("PUT"):
+            self._json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Methode nicht zulässig."})
+
+    do_PATCH = do_PUT
 
     def _post_eject(self) -> None:
         try:
@@ -1329,6 +1568,11 @@ class TriageHandler(BaseHTTPRequestHandler):
     def _post_device_refresh(self) -> None:
         """Reactivate software-ejected USB media, then return fresh hardware state."""
         try:
+            self._read_payload()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        try:
             devices, device_error, paths = cached_media_discovery(reactivate=True)
             iphones, iphone_error = cached_iphone_discovery()
             androids, android_error = cached_android_discovery()
@@ -1347,17 +1591,47 @@ class TriageHandler(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Datenträger konnten nicht aktualisiert werden: {exc}"})
 
-    def _read_payload(self, max_bytes: int = 8192) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        if not 0 <= length <= max_bytes:
+    def _content_length(self, max_bytes: int) -> int:
+        raw = self.headers.get("Content-Length")
+        if raw is None or raw == "":
+            return 0
+        if not raw.isdigit() or len(raw) > 12:
+            self.close_connection = True
+            raise ValueError("Ungültige Content-Length.")
+        length = int(raw)
+        if length > max_bytes:
             self.close_connection = True
             raise ValueError("Anfrage ist zu groß.")
+        return length
+
+    def _read_payload(self, max_bytes: int = 8192, allowed: set[str] | None = None) -> dict[str, Any]:
+        if content_type(self.headers) != JSON:
+            self.close_connection = True
+            raise ValueError("Anfrage benötigt Content-Type application/json.")
+        length = self._content_length(max_bytes)
         payload = json.loads(self.rfile.read(length) or b"{}")
         if not isinstance(payload, dict):
             raise ValueError("Ungültige Anfrage.")
+        fields = allowed if allowed is not None else self._allowed_fields()
+        if fields is not None:
+            unexpected = sorted(str(key) for key in payload if key not in fields)
+            if unexpected:
+                raise ValueError(f"Unzulässige Anfragefelder: {', '.join(unexpected)[:200]}")
         return payload
 
+    def _allowed_fields(self) -> set[str] | None:
+        route = urlsplit(self.path).path
+        if self.command == "DELETE":
+            return {"confirmation"}
+        if re.fullmatch(r"/api/media/\d+/decision", route):
+            return DECISION_FIELDS
+        return JSON_ROUTE_FIELDS.get(route)
+
     def _post_scan(self) -> None:
+        if POWER_ACTION_REQUESTED:
+            self.close_connection = True
+            self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
+            return
         if self.server.update_guard_file.exists():
             self.close_connection = True
             self._json(HTTPStatus.CONFLICT, {"error": "SCANSTART WÄHREND EINER UPDATE-INSTALLATION GESPERRT"})
@@ -1369,8 +1643,9 @@ class TriageHandler(BaseHTTPRequestHandler):
             device_path = str(payload.get("device_path", "")).strip()
             requested_keywords = payload.get("keywords")
             requested_profiles = payload.get("profiles")
-        except (ValueError, json.JSONDecodeError):
-            self._json(HTTPStatus.BAD_REQUEST, {"error": "Ungültige Anfrage."})
+            selected_identity = payload.get("expected_media_identity")
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": f"Ungültige Anfrage. {exc}"[:300]})
             return
         if not EVIDENCE_PATTERN.fullmatch(case_number):
             self._json(
@@ -1457,8 +1732,33 @@ class TriageHandler(BaseHTTPRequestHandler):
                 {"error": "Datenträger ist nach einem Zeitlimit gesperrt. Medium abziehen und neu verbinden."},
             )
             return
-        if not claim_device(device_path):
-            self._json(HTTPStatus.CONFLICT, {"error": "Dieser Datenträger wird bereits gesichtet."})
+        expected_identity = None
+        is_block = device.get("media_type") not in {"iphone", "android"}
+        if is_block:
+            # The operator chose a medium from a listing; that exact connection must still be present.
+            if not isinstance(selected_identity, str) or selected_identity != device.get("media_identity"):
+                self._json(HTTPStatus.CONFLICT, {"error": "Datenträgeridentität hat sich geändert. Medienliste neu laden und Medium erneut auswählen.",
+                                                 "identity_changed": True})
+                return
+            try:
+                expected_identity = identity_snapshot(Path(device_path))
+            except (OSError, ValueError, SafetyError, subprocess.SubprocessError) as exc:
+                self._json(HTTPStatus.CONFLICT, {"error": f"Datenträgeridentität nicht bestimmbar: {exc}"[:300]})
+                return
+            discovered = {"vendor": device.get("vendor", ""), "model": device.get("model", ""),
+                          "size": int(device.get("size") or 0), "path": device.get("path")}
+            if device.get("media_type") != "optical":
+                discovered["serial"] = device.get("serial", "")
+            drift = [key for key, value in discovered.items() if expected_identity.get(key) != value]
+            if drift:
+                self._json(HTTPStatus.CONFLICT, {"error": "Datenträgeridentität hat sich geändert. Medienliste neu laden.",
+                                                 "identity_changed": True, "fields": drift})
+                return
+            if identity_strength(expected_identity)["level"] == "insufficient":
+                self._json(HTTPStatus.CONFLICT, {"error": "Medienidentität nicht ausreichend bestimmbar. Keine Inhaltsanalyse durchgeführt."})
+                return
+        if not claim_device(device_path, case_number):
+            self._json(HTTPStatus.CONFLICT, {"error": "Dieser Datenträger wird bereits gesichtet oder der Fall wird gerade entfernt."})
             return
         sighting_number = ""
         scan_started = time.monotonic()
@@ -1488,10 +1788,12 @@ class TriageHandler(BaseHTTPRequestHandler):
                     "version": profile["version"], "sha256": profile["sha256"],
                 } for profile in loaded_profiles],
                 "case_period": case_period,
+                "expected_identity": expected_identity,
             }, timeout_seconds=self.server.scan_timeout_seconds,
                 command_timeout_seconds=self.server.command_timeout_seconds)
             record = self.server.case_store.record_scan(
                 case_number, sighting_number, operator, device, result_dir,
+                require_confirmed_identity=is_block,
             )
             if record.get("summary", {}).get("scan_cleanup_failed") or record.get("summary", {}).get("scan_interrupted"):
                 quarantine_device(device_path)
@@ -1506,6 +1808,21 @@ class TriageHandler(BaseHTTPRequestHandler):
             }, level="warning" if scan_status in {"partial", "failed"} else "info")
             record["cases"] = self.server.case_store.list_cases()
             self._json(HTTPStatus.CREATED, record)
+        except ScanIdentityError as exc:
+            quarantine_device(device_path)
+            diag.event("SCAN", f"Datenträgeridentität abgelehnt: {sighting_number or case_number}", {
+                "case": case_number, "device": device_path, "kind": exc.kind, "stage": exc.stage,
+            }, level="error")
+            if sighting_number and record is None:
+                self.server.case_store.record_scan_failure(
+                    case_number, sighting_number, operator, device_path, str(exc),
+                    details={"failure_kind": exc.kind, "identity_stage": exc.stage,
+                             "identity_mismatches": exc.mismatches,
+                             "selected_identity": {key: device.get(key) for key in ("vendor", "model", "serial", "size", "path", "media_identity")},
+                             "evidence_dir": exc.evidence_dir},
+                )
+            self._json(HTTPStatus.CONFLICT, {"error": str(exc), "identity_changed": exc.kind == "identity_mismatch",
+                                             "quarantined": True})
         except ScanTimeoutError as exc:
             quarantine_device(device_path)
             logging.exception("scan request timed out", extra={"diag_silent": True})

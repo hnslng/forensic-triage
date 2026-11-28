@@ -1,6 +1,18 @@
 # Roadmap und nächste Schritte
 
-Dokumentationsstand: 22. Oktober 2026 · Anwendung: `v0.2.0-alpha.84`.
+Dokumentationsstand: 28. November 2026 · Anwendung: `v0.2.0-alpha.87`.
+
+## Nach Alpha 87 (Sicherheit und Integrität)
+
+Alpha 87 hat die Befunde R1, R2, R4, R6, R9, R11 und R14 des unabhängigen Reviews ganz oder teilweise umgesetzt ([Befundliste](AUDIT_ALPHA84_TODOS.md), [Sicherheitsarchitektur](security-architecture.md)). Empfohlene Reihenfolge für Alpha 88 und folgende Releases:
+
+1. **Hardwareabnahme Alpha 87 am Pi:** Passphrase einrichten, nginx und systemd laden (`nginx -t`, Dienst startet mit Härtung), FAT32-, exFAT-, NTFS- und ext4-Stick sichten, Stickwechsel während der Sichtung (Identitätsabbruch), Symlink-Testmedium, Automount-Erkennung. Vor dem Test Unterspannung beheben.
+2. **HTTPS** mit gerätespezifischem Zertifikat und Cookie-Attribut `Secure`. Das ist ein Freigabeblocker für die Dateivorschau.
+3. **Privilegientrennung:** unprivilegierter Webdienst und eng begrenzter Gerätehelfer mit fester Befehlsliste; 7-Zip ohne root.
+4. **Teilinventar bei Timeout (R3):** streamend schreiben, Abbruch kooperativ.
+5. **FAT/exFAT-Zeitzonen (R5)** mit reproduzierbaren Golden Images, danach Stichwortsemantik (R10) und Audit-Hashkette (R8).
+6. **nginx-Netzfreigabe** pro Installation konfigurierbar auf das Hotspot-Netz begrenzen, mit dokumentierter Migration.
+7. Erst danach die **Dateivorschau** auf Basis von `EvidenceRoot` mit isoliertem Renderer.
 
 ## Priorisierte Gegenprüfung Alpha 84
 

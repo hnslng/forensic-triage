@@ -111,6 +111,8 @@ def test_first_start_migrates_profiles_from_newest_prior_release(tmp_path, monke
 
 @contextmanager
 def settings_server(tmp_path, monkeypatch):
+    from auth_helpers import configure_auth
+    configure_auth(tmp_path, monkeypatch)
     monkeypatch.setenv("FORENSIC_TRIAGE_SETTINGS_ROOT", str(tmp_path / "local-settings"))
     profiles = tmp_path / "code/profiles"
     profiles.mkdir(parents=True)
@@ -119,6 +121,8 @@ def settings_server(tmp_path, monkeypatch):
                              profiles / "default.yaml", tmp_path / "casefiles", 180, 15)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    from auth_helpers import login
+    server.test_session = login(server.server_address[1])
     try:
         yield server
     finally:
@@ -130,8 +134,10 @@ def settings_server(tmp_path, monkeypatch):
 def request(server, method, path, payload=None):
     connection = HTTPConnection(*server.server_address, timeout=5)
     try:
+        cookie, csrf = server.test_session
         connection.request(method, path, json.dumps(payload) if payload is not None else None,
-                           {"Content-Type": "application/json"})
+                           {"Content-Type": "application/json", "Cookie": cookie, "X-Triage-CSRF": csrf,
+                            "Host": f"127.0.0.1:{server.server_address[1]}"})
         response = connection.getresponse()
         return response.status, json.loads(response.read())
     finally:

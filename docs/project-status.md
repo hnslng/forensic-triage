@@ -2,7 +2,9 @@
 
 Stand: **22. Oktober 2026 · v0.2.0-alpha.84**, Release-Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`.
 
-**Aktueller Entwicklungsstand: 01.11.2026, v0.2.0-alpha.86.** Phase 2 ergänzt [versionierte Metadatenauswertungen](metadata-evaluations.md), Zeitraum-/B/M/C/A-Transparenz und kombinierbare Explorerfilter. [Prüfnachweis Alpha 86](validation-2026-11-01-alpha86.md). Keine Alpha-86-Installation oder Hardwareprüfung am Pi durchgeführt.
+**Aktueller Entwicklungsstand: 28.11.2026, v0.2.0-alpha.87.** Sicherheits- und Integritätsrelease nach dem unabhängigen Review zu Alpha 86: Web-Entsperrung mit zentraler Zugriffsprüfung (Sitzung, CSRF, Content-Type), serverseitig gesperrte gefährliche Aktionen, deskriptorbasierter Dateizugriff ohne Symlink-Verfolgung, getrennt erfasste Symlinks und Sonderobjekte, isolierter ZIP/ISO-Parser und durchgehend gebundene Medienidentität. Siehe [Sicherheitsarchitektur](security-architecture.md) und [Prüfnachweis Alpha 87](validation-2026-11-28-alpha87.md). Keine Installation oder Hardwareprüfung am Pi. Nach einem Update muss die Web-Passphrase am Gerät gesetzt werden.
+
+**Historischer Entwicklungsstand: 01.11.2026, v0.2.0-alpha.86.** Phase 2 ergänzt [versionierte Metadatenauswertungen](metadata-evaluations.md), Zeitraum-/B/M/C/A-Transparenz und kombinierbare Explorerfilter. [Prüfnachweis Alpha 86](validation-2026-11-01-alpha86.md). Keine Alpha-86-Installation oder Hardwareprüfung am Pi durchgeführt.
 
 **Historischer Entwicklungsstand: 31.10.2026, v0.2.0-alpha.85.** Phase 1 ergänzt Scanqualität, begrenzte Fehlerdetails bei vollständigen Zählern, Erhalt bei Unmount-Fehler, sichtbare Fehlversuche und serverseitige Bestätigung bei Nichtauswahl. [Prüfstand](validation-2026-10-31-alpha85.md), [Bedeutung und Grenzen](scan-quality.md). Keine automatische Pi-Installation; Hardwareabnahme offen. Die folgenden Alpha-84-Angaben bleiben historischer Bezug.
 
@@ -50,7 +52,7 @@ Alpha 61 baut die Erkennungsregeln zu einer skalierbaren Plattform aus: gemeinsa
 | Strom und System | Pi-Firmwarestatus, vier sichtbare Zustände sowie doppelt bestätigter Neustart/Shutdown mit serverseitigen Arbeitssperren implementiert und synthetisch geprüft. | Echten Pi-Wert auslesen; Neustart und Herunterfahren praktisch ohne angeschlossene Prüfmedien testen; Stromausfall bleibt getrennt offen. |
 | Einstellungen | Gemeinsamer Bereich für Profile, Dateitypen, Erkennungsregeln und Updates. Stichwortprofile seit Alpha 64 als Master-Detail innerhalb der Settings. Dateitypen seit Alpha 67 ebenfalls als Master-Detail. Der geschlossene Dialog belegt keine Layoutfläche. Filter/Sortierung sind beschriftet; iOS-/Android-ID-Status zeigen nur noch `✓` / `?` / `—` ohne sichtbaren Badge. Alpha 66 nutzt einen nativen Monospace-Stack und größere/ruhigere kleine Labels, Tooltips und Hilfetexte. Alpha 67 vereinheitlicht Control-Größen, behebt den Sticky-Header-Layerfehler, baut den Regel-Editor mit festem Footer in voller Höhe und kompaktiviert die Updates-Ansicht. Atomare lokale Speicherung, Konflikterkennung und unveränderlicher Scan-Snapshot sind implementiert. | Alpha-67-UI auf Safari/macOS, Firefox und Chromium/Brave unter Windows/Pi prüfen; Migration des realen Alpha-62-Regelbestands auf Safari/Pi prüfen; weitere App-IDs nur nach verifizierbarer Quelle ergänzen. |
 | Entfernte Fälle | Ordner bleiben im Papierkorb; Entfernen automatisch geprüft. | Kein fertiger Import zurück in den aktiven Fallindex; kein geprüfter Restore-Ablauf. |
-| Zugriff und Ablage | Lokaler HTTP-Zugang, konfigurierte Fallablage, keine Web-Anmeldung. | Gemeinsame Entsperrung, HTTPS und verschlüsselte Fallablage gemäß Schutzkonzept. |
+| Zugriff und Ablage | Seit Alpha 87 lokale Web-Entsperrung (scrypt-Passphrase am Gerät, Sitzungen, CSRF) für alle API-Routen. Automatisch geprüft. | HTTPS (Freigabeblocker für Vorschau), Privilegientrennung, verschlüsselte Fallablage, Abnahme auf dem Pi. |
 | CD/DVD | Scan-/Auswurfpfad implementiert; bisher instabiler Hardwareversuch. | Test mit separat versorgtem Laufwerk. Ein solches wurde als möglicherweise vorhanden gemeldet, noch nicht geprüft. |
 
 ## Vorhandene Prüfnachweise
@@ -72,7 +74,7 @@ Für Alpha 84 wurde in dieser lokalen Prüfung kein neuer realer Android-/Pi-Tes
 3. **Einstellungs-Migration ist noch nicht auf dem Pi abgenommen.** Profile und Dateityp-Katalog liegen nun außerhalb des Programmverzeichnisses; der erste Wechsel aus Alpha 43 und ein Rückwechsel müssen mit vorhandenen eigenen Profilen praktisch geprüft werden.
 4. **Rollback ist begrenzt.** Der Updater bereitet Code getrennt vor und wechselt den Laufzeitlink. Dienst-/nginx-Vorlagen werden zuvor installiert; der vorhandene Fehlerpfad deckt nicht sämtliche Änderungen und Unterbrechungen ab.
 5. **Papierkorb bedeutet Dateierhalt.** Das Zurückverschieben eines Fallordners allein rekonstruiert den entfernten SQLite-Eintrag nicht.
-6. **Löschsperre noch nicht vollständig serverseitig.** Das Dashboard sperrt aktive Fälle; der DELETE-Endpunkt prüft nur die Bestätigung, nicht zusätzlich aktive Sitzung oder laufende Scans. Vor dem nächsten vollständigen Probeeinsatz priorisiert absichern.
+6. **Löschsperre serverseitig (seit Alpha 87).** Der DELETE-Endpunkt verweigert das Entfernen des aktiven Falls und eines Falls mit laufender Sichtung; parallele Löschungen werden reserviert. Praxistest auf dem Pi steht aus.
 7. **Gerätequarantäne ist flüchtig.** Gesperrte Geräte sind nach Dienst-/Pi-Neustart nicht mehr in der Quarantäneliste; ein sicherer Wiederanlauf ist noch zu testen.
 
 Diese Punkte sind Arbeitsaufträge in der [Roadmap](roadmap.md), keine bereits behobenen Funktionen. Der [Testplan](test-plan.md) definiert den nächsten Probeeinsatz.

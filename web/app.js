@@ -1,4 +1,119 @@
 const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------
+// Alpha 87 web unlock: every /api request carries the session cookie; state
+// changing requests add the session-bound CSRF header and JSON type. While the
+// interface is locked, API calls wait for the unlock instead of failing.
+// ---------------------------------------------------------------------------
+const nativeFetch = window.fetch.bind(window);
+const authState = { unlocked: false, csrf: "" };
+let authWaiters = [];
+const lockedGets = new Map();
+function apiPathOf(input) {
+  try {
+    const url = new URL(typeof input === "string" ? input : input.url, window.location.href);
+    return url.origin === window.location.origin && url.pathname.startsWith("/api/") ? url.pathname : null;
+  } catch (_) { return null; }
+}
+function waitForUnlock() {
+  return authState.unlocked ? Promise.resolve() : new Promise((resolve) => authWaiters.push(resolve));
+}
+function showUnlock(message = "", isError = false) {
+  const overlay = $("unlockOverlay");
+  if (!overlay) return;
+  overlay.hidden = false;
+  $("unlockMessage").textContent = message;
+  $("unlockMessage").classList.toggle("error", isError);
+  $("unlockSubmit").disabled = false;
+  window.setTimeout(() => $("unlockPassphrase")?.focus(), 0);
+}
+function markUnlocked(csrf) {
+  authState.unlocked = true;
+  authState.csrf = csrf || "";
+  if (typeof evaluationContext !== "undefined" && evaluationContext) evaluationContext.csrf_token = authState.csrf;
+  const overlay = $("unlockOverlay");
+  if (overlay) overlay.hidden = true;
+  const waiters = authWaiters;
+  authWaiters = [];
+  waiters.forEach((resolve) => resolve());
+}
+function markLocked(message = "", isError = false) {
+  authState.unlocked = false;
+  authState.csrf = "";
+  showUnlock(message, isError);
+}
+async function guardedFetch(input, init = {}) {
+  const path = apiPathOf(input);
+  if (!path || path.startsWith("/api/auth/")) return nativeFetch(input, init);
+  const method = String(init.method || "GET").toUpperCase();
+  if (!authState.unlocked) {
+    if (method === "GET") {
+      const key = String(typeof input === "string" ? input : input.url);
+      if (!lockedGets.has(key)) {
+        lockedGets.set(key, waitForUnlock().then(() => { lockedGets.delete(key); return guardedFetch(input, init); }));
+      }
+      return lockedGets.get(key).then((response) => response.clone());
+    }
+    await waitForUnlock();
+  }
+  const headers = new Headers(init.headers || {});
+  let options = { ...init, headers, credentials: "same-origin" };
+  if (method !== "GET" && method !== "HEAD") {
+    if (!headers.has("X-Triage-CSRF")) headers.set("X-Triage-CSRF", authState.csrf);
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (init.body === undefined || init.body === null) options = { ...options, body: "{}" };
+  }
+  const response = await nativeFetch(input, options);
+  if (response.status === 401) {
+    const data = await response.clone().json().catch(() => ({}));
+    if (data.auth_required) {
+      markLocked(data.auth_state === "expired" ? "Sitzung abgelaufen." : "", data.auth_state === "expired");
+      if (method === "GET") return guardedFetch(input, init);
+    }
+  }
+  return response;
+}
+window.fetch = guardedFetch;
+async function initAuth() {
+  try {
+    const response = await nativeFetch("/api/auth/status", { cache: "no-store", credentials: "same-origin" });
+    const data = await response.json();
+    if (response.ok && data.authenticated) { markUnlocked(data.csrf_token); return; }
+    markLocked(data.configured === false ? "Web-Entsperrung ist am Gerät noch nicht eingerichtet." : "", data.configured === false);
+  } catch (_) {
+    markLocked("TRIAGE//BOX nicht erreichbar.", true);
+  }
+}
+async function submitUnlock(event) {
+  event.preventDefault();
+  const input = $("unlockPassphrase");
+  if (!input.value) { showUnlock("Passphrase eingeben.", true); return; }
+  $("unlockSubmit").disabled = true;
+  $("unlockMessage").textContent = "PRÜFE …";
+  $("unlockMessage").classList.remove("error");
+  try {
+    const response = await nativeFetch("/api/auth/login", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passphrase: input.value }),
+    });
+    const data = await response.json().catch(() => ({}));
+    input.value = "";
+    if (!response.ok) throw new Error(data.error || "Entsperrung fehlgeschlagen.");
+    markUnlocked(data.csrf_token);
+  } catch (error) {
+    showUnlock(error.message, true);
+  }
+}
+async function lockSession() {
+  try { await guardedFetch("/api/auth/logout", { method: "POST" }); } catch (_) { /* locked locally anyway */ }
+  markLocked("Oberfläche gesperrt.");
+}
+document.addEventListener("DOMContentLoaded", () => {
+  $("unlockForm")?.addEventListener("submit", submitUnlock);
+  $("lockSession")?.addEventListener("click", lockSession);
+});
+initAuth();
 let analysisData = null;
 let analysisRecord = null;
 let selectedEvaluation = "";
@@ -281,7 +396,7 @@ async function confirmPowerAction() {
     const response = await fetch("/api/system/power", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
+      body: JSON.stringify({ action, confirmation: action }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Systemaktion nicht möglich");
@@ -425,7 +540,10 @@ async function requestUpdate(action) {
     ? "PRÜFUNG WIRD GESTARTET …"
     : "INSTALLATION WIRD GESTARTET …";
   try {
-    const response = await fetch(`/api/updates/${action}`, { method: "POST" });
+    const response = await fetch(`/api/updates/${action}`, {
+      method: "POST",
+      body: JSON.stringify(action === "install" ? { confirmation: "install" } : {}),
+    });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Update-Aktion nicht möglich");
     const result = await waitForUpdateResult(action);
@@ -449,6 +567,8 @@ function uploadOfflinePackage(file) {
     const request = new XMLHttpRequest();
     request.open("POST", "/api/updates/offline");
     request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.setRequestHeader("X-Triage-CSRF", authState.csrf);
+    request.setRequestHeader("X-Triage-Confirm", "offline-update");
     request.upload.addEventListener("progress", (event) => {
       if (!event.lengthComputable) return;
       const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
@@ -2262,6 +2382,7 @@ async function runScan(devicePath, standalone = true) {
         case_number: activeCaseNumber,
         operator: activeOperator,
         device_path: devicePath,
+        expected_media_identity: devices.find(device => device.path === devicePath)?.media_identity,
         profiles: [...activeProfileIds],
         keywords: [...selectedKeywords],
       }),
@@ -2384,6 +2505,10 @@ function treeEntriesHtml(entries, containerPath = "") {
         encrypted_headers: "NAMEN NICHT SICHTBAR",
         incomplete: "UNVOLLSTÄNDIG",
         tool_unavailable: "WERKZEUG FEHLT",
+        access_denied: "ZUGRIFF VERWEIGERT",
+        parser_failed: "PARSER FEHLGESCHLAGEN",
+        parser_unavailable: "PARSER NICHT VERFÜGBAR",
+        parser_resource_limit: "PARSERLIMIT",
       };
       const state = stateLabels[entry.container_status]
         || (entry.truncated ? `${Number(entry.entry_count).toLocaleString("de-AT")} EINTRÄGE · LIMIT`
@@ -2521,6 +2646,10 @@ async function loadContainerTree(containerPath, prefix = "", target, offset = 0)
         incomplete: "ARCHIV UNVOLLSTÄNDIG ODER TEILVOLUME FEHLT",
         tool_unavailable: "7ZIP-WERKZEUG NICHT INSTALLIERT",
         limit_reached: "ZEIT- ODER MENGENLIMIT ERREICHT",
+        access_denied: "DATEIZUGRIFF AUS SICHERHEITSGRÜNDEN VERWEIGERT",
+        parser_failed: "ISOLIERTER PARSER FEHLGESCHLAGEN",
+        parser_unavailable: "ISOLIERTER PARSER NICHT VERFÜGBAR",
+        parser_resource_limit: "RESSOURCENLIMIT DES PARSERS ERREICHT",
       };
       entries = emptyLabels[data.container_status]
         ? `<p class="tree-loading error">${emptyLabels[data.container_status]}</p>`

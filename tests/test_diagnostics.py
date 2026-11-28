@@ -241,6 +241,8 @@ def test_recent_endpoint_delivers_entries_mode_and_latest(stub_diags=None) -> No
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     handler.path = "/api/logs/recent"
     responses = []
     handler._json = lambda status, body: responses.append((status, body))
@@ -264,6 +266,8 @@ def test_recent_endpoint_validates_parameters(path) -> None:
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     handler.path = path
     responses = []
     handler._json = lambda status, body: responses.append((status, body))

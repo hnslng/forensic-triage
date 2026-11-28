@@ -14,6 +14,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from .device import ForeignMountError, IdentityInsufficientError, IdentityMismatchError
 from .scanner import scan
 from .iphone import scan_iphone
 from .android import scan_android
@@ -24,6 +25,10 @@ def execute(request: dict[str, Any]) -> Path:
         return scan_iphone(request)
     if request.get("scan_kind") == "android":
         return scan_android(request)
+    expected_identity = request.get("expected_identity")
+    if not isinstance(expected_identity, dict) or not expected_identity.get("maj_min"):
+        # A block scan is never run without a server-side identity snapshot.
+        raise IdentityInsufficientError("Scanauftrag ohne erwartete Medienidentität abgelehnt.")
     return scan(
         Path(request["device"]),
         Path(request["profile_path"]),
@@ -35,6 +40,7 @@ def execute(request: dict[str, Any]) -> Path:
         filetype_catalog=request.get("filetype_catalog"),
         crypto_rules=request.get("crypto_rules"),
         case_period=request.get("case_period"),
+        expected_identity=expected_identity,
     )
 
 
@@ -45,6 +51,17 @@ def main() -> None:
             raise ValueError("Ungültiger Scanauftrag.")
         result_dir = execute(request)
         print(json.dumps({"ok": True, "result_dir": str(result_dir)}), flush=True)
+    except (IdentityMismatchError, IdentityInsufficientError, ForeignMountError) as exc:
+        traceback.print_exc(file=sys.stderr)
+        print(json.dumps({
+            "ok": False, "identity_refused": True,
+            "kind": {IdentityMismatchError: "identity_mismatch", IdentityInsufficientError: "identity_insufficient",
+                     ForeignMountError: "foreign_mount"}[type(exc)],
+            "error": str(exc), "stage": getattr(exc, "stage", None),
+            "mismatches": getattr(exc, "mismatches", None),
+            "evidence_dir": getattr(exc, "result_dir", None),
+        }, ensure_ascii=False), flush=True)
+        raise SystemExit(3) from exc
     except subprocess.TimeoutExpired as exc:
         traceback.print_exc(file=sys.stderr)
         print(json.dumps({

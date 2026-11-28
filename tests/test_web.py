@@ -56,6 +56,8 @@ def test_file_inventory_endpoint_forwards_filters(exact_path, archive_status, so
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     query = {"archive_status": archive_status, "sort_by": sort_by}
     if exact_path is not None:
         query["exact_path"] = exact_path
@@ -306,6 +308,8 @@ def test_failed_discovery_keeps_case_status_and_quarantine(monkeypatch) -> None:
     monkeypatch.setattr(web, "read_update_status", lambda: {})
     monkeypatch.setattr(web, "latest_result", lambda _: None)
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     handler.path = "/api/status"
     handler.server = SimpleNamespace(
         results_root=None,
@@ -395,8 +399,10 @@ def test_power_action_schedules_only_a_valid_delayed_systemd_action(monkeypatch,
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     handler.server = SimpleNamespace(update_guard_file=tmp_path / "update-requested")
-    handler._read_payload = lambda: {"action": "poweroff"}
+    handler._read_payload = lambda: {"action": "poweroff", "confirmation": "poweroff"}
     responses = []
     commands = []
     handler._json = lambda status, body: responses.append((status, body))
@@ -420,8 +426,10 @@ def test_power_action_is_server_side_blocked_during_work(monkeypatch, tmp_path, 
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
     handler.server = SimpleNamespace(update_guard_file=tmp_path / "update-requested")
-    handler._read_payload = lambda: {"action": "reboot"}
+    handler._read_payload = lambda: {"action": "reboot", "confirmation": "reboot"}
     responses = []
     handler._json = lambda status, body: responses.append((status, body))
     monkeypatch.setattr(web, "POWER_ACTION_REQUESTED", "")
@@ -440,7 +448,9 @@ def test_offline_update_upload_is_streamed_then_starts_worker(monkeypatch, tmp_p
 
     package = b"PK\x03\x04signed-test-package"
     handler = web.TriageHandler.__new__(web.TriageHandler)
-    handler.headers = {"Content-Length": str(len(package))}
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
+    handler.headers = {"Content-Length": str(len(package)), "X-Triage-Confirm": "offline-update"}
     handler.rfile = io.BytesIO(package)
     handler.server = SimpleNamespace(
         offline_update_file=tmp_path / "state/offline-update.tbu",
@@ -467,7 +477,9 @@ def test_offline_update_rejects_invalid_package_without_starting_worker(monkeypa
     import forensic_triage.web as web
 
     handler = web.TriageHandler.__new__(web.TriageHandler)
-    handler.headers = {"Content-Length": "4"}
+    # Route-logic unit test: the Alpha-87 access guard is covered by test_web_security.py.
+    handler._guard = lambda _method: True
+    handler.headers = {"Content-Length": "4", "X-Triage-Confirm": "offline-update"}
     handler.rfile = io.BytesIO(b"NOPE")
     handler.server = SimpleNamespace(
         offline_update_file=tmp_path / "offline-update.tbu",

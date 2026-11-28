@@ -8,6 +8,7 @@ import pytest
 
 from forensic_triage.web import TriageHTTPServer
 from test_metadata_analysis import fixture
+from auth_helpers import configure_auth, login
 
 
 @pytest.fixture
@@ -16,15 +17,17 @@ def api(tmp_path,monkeypatch):
     monkeypatch.setenv('FORENSIC_TRIAGE_SETTINGS_ROOT',str(tmp_path/'settings'))
     monkeypatch.setenv('FORENSIC_TRIAGE_RELEASES_ROOT',str(tmp_path/'none'))
     monkeypatch.setenv('FORENSIC_TRIAGE_UPDATE_GUARD_FILE',str(tmp_path/'guard'))
+    configure_auth(tmp_path,monkeypatch)
     import forensic_triage.web as web
     monkeypatch.setattr(web,'discover_media_devices',lambda:pytest.fail('Metadata routes must not discover/open devices'))
     repo=Path(__file__).resolve().parents[1]
     server=TriageHTTPServer(('127.0.0.1',0),repo/'web',tmp_path/'unused-results',repo/'profiles/default.yaml',store.root,180,15)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     host=f'127.0.0.1:{server.server_port}'
+    cookie,_csrf=login(server.server_port,host)  # Alpha 87: every API route needs an unlocked session
     def call(method,path,payload=None,headers=None):
         connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=15)
-        values={'Host':host}
+        values={'Host':host,'Cookie':cookie}
         if payload is not None:values['Content-Type']='application/json'
         values.update(headers or {})
         connection.request(method,path,body=None if payload is None else json.dumps(payload),headers=values)
@@ -41,8 +44,10 @@ def test_live_metadata_flow_and_browser_boundary(api):
     headers={'X-Triage-CSRF':context['csrf_token'],'Origin':'http://'+host,'Sec-Fetch-Site':'same-origin'}
     route=f'/api/cases/SYNTH/media/{medium}/period-evaluations'
     payload={'operator':'TEST','date_from':'2024-01-01','date_to':'2024-12-31','timezone':'UTC'}
-    for bad in ({},{'X-Triage-CSRF':'wrong'},{'X-Triage-CSRF':'ä'},{**headers,'Origin':'https://evil.invalid'}, {**headers,'Content-Type':'text/plain'}, {**headers,'Sec-Fetch-Site':'cross-site'},{**headers,'Host':'attacker.invalid'}):
+    for bad in ({},{'X-Triage-CSRF':'wrong'},{'X-Triage-CSRF':'ä'},{**headers,'Origin':'https://evil.invalid'}, {**headers,'Sec-Fetch-Site':'cross-site'},{**headers,'Host':'attacker.invalid'}):
         assert call('POST',route,payload,bad)[0]==403
+    # Alpha 87: a wrong Content-Type is refused centrally with 415 (still before any mutation).
+    assert call('POST',route,payload,{**headers,'Content-Type':'text/plain'})[0]==415
     assert call('GET','/api/evaluation-context',headers={'Host':'attacker.invalid'})[0]==403
     assert call('GET',f'/api/media/{medium}/analysis',headers={'Origin':'null'})[0]==403
     assert call('POST',route,{**payload,'path':'/etc/passwd'},headers)[0]==400

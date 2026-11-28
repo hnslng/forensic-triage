@@ -150,3 +150,27 @@ def test_installer_and_proxy_enable_bounded_signed_offline_updates() -> None:
     assert "FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES=268435456" in environment
     assert allowed.startswith("triagebox-updates ssh-ed25519 ")
     assert "PRIVATE" not in allowed
+
+
+def test_alpha87_web_unlock_is_installed_without_default_credentials() -> None:
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    installer = (ROOT / "scripts/install_debian.sh").read_text(encoding="utf-8")
+    environment = (ROOT / "deploy/triage.env.example").read_text(encoding="utf-8")
+    assert 'forensic-triage-web-passphrase = "forensic_triage.web_auth:passphrase_cli"' in project
+    assert "forensic-triage-web-passphrase" in installer and "--status" in installer
+    assert "FORENSIC_TRIAGE_WEB_AUTH_FILE=/etc/forensic-triage/web-auth.json" in environment
+    assert "PASSPHRASE=" not in environment.upper().replace("WEB_PASSPHRASE", "")
+    tracked = [path for path in ROOT.rglob("web-auth*.json") if ".venv" not in path.parts]
+    assert tracked == []
+
+
+def test_alpha87_service_hardening_and_unlock_rate_limit() -> None:
+    service = (ROOT / "deploy/forensic-triage-web.service.in").read_text(encoding="utf-8")
+    nginx = (ROOT / "deploy/forensic-triage-nginx.conf.in").read_text(encoding="utf-8")
+    for directive in ("NoNewPrivileges=true", "PrivateTmp=true", "RestrictSUIDSGID=true",
+                      "ProtectKernelModules=true", "RestrictAddressFamilies=", "UMask=0027", "PrivateMounts=true"):
+        assert directive in service
+    assert "limit_req_zone $binary_remote_addr zone=triagebox_unlock" in nginx
+    assert "location = /api/auth/login" in nginx and "limit_req_status 429" in nginx
+    assert "server_tokens off" in nginx
+    assert "X-Forwarded-Host" not in nginx

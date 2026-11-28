@@ -2,21 +2,30 @@
 
 ## Status
 
-TRIAGE//BOX ist ein Alpha-Prototyp und derzeit für keine Version zum ungeprüften Einsatz mit echten Beweismitteln freigegeben. Insbesondere sind Zugriffsschutz, verschlüsselte Speicherung, Hardware-Schreibblocker, Wiederherstellung und Raspberry-Pi-Hardware noch nicht formal validiert.
+TRIAGE//BOX ist ein Alpha-Prototyp. Keine Version ist für den ungeprüften Einsatz mit echten Beweismitteln freigegeben. Hardware-Schreibblocker, verschlüsselte Fallablage, HTTPS, Wiederherstellung und die Raspberry-Pi-Hardware sind nicht formal validiert.
 
-Der Webdienst bindet standardmäßig nur an `127.0.0.1`. Er besitzt derzeit keine Benutzeranmeldung. Der Installer richtet zusätzlich nginx auf Port 80 für private IPv4-Netze ein, auch ohne Pi-Modus. Damit ist die Oberfläche im privaten LAN/Hotspot ohne Web-Anmeldung erreichbar. Loopback am Python-Dienst allein ist keine Zugriffssperre für diese Oberfläche. Netzwerkzugriff darf nur über die kontrollierte lokale Verbindung erfolgen; HTTPS, gemeinsame Entsperrung und verschlüsselte Fallablage bleiben offen.
+## Stand Alpha 87
 
-## Bekannte Zugriffsschutz-Lücken (Alpha 84)
+Alpha 87 setzt die Sicherheitsbefunde des unabhängigen Reviews zu Alpha 86 softwareseitig um. Einzelheiten, API-Inventar und Grenzen: [Sicherheitsarchitektur](docs/security-architecture.md). Befundliste: [Audit-Arbeitsliste](docs/AUDIT_ALPHA84_TODOS.md).
 
-Der Webdienst hat bislang keine zentrale Host-/Origin-Prüfung und keinen CSRF-Schutz. Der nginx-Default-Server ist keine Host-Whitelist. Deshalb sind auch Browserangriffe über fremde Webseiten und DNS-Rebinding im Schutzkonzept zu berücksichtigen; eine konkrete Ausnutzung wurde bei der lokalen Gegenprüfung nicht durchgeführt. Der Webdienst läuft als root, mit privatem Mount-Namensraum, jedoch ohne umfassende Diensthärtung. UI-Bestätigungen sind kein Ersatz für serverseitigen Zugriffsschutz.
+- **Web-Entsperrung:** Jede API-Route verlangt eine Sitzung. Die Passphrase wird am Gerät mit `sudo forensic-triage-web-passphrase` gesetzt, gespeichert wird nur ein scrypt-Hash. Es gibt kein Standardpasswort. Ohne Passphrase bleibt die API gesperrt. Fehlversuche werden gebremst.
+- **Zentrale Browsergrenze:** Host, Origin und Fetch-Metadata werden für alle Routen geprüft. Zustandsändernde Anfragen brauchen einen sitzungsgebundenen CSRF-Header und den Content-Type der Route; der Offline-Upload bleibt `application/octet-stream`. Unzulässige Felder werden abgewiesen.
+- **Gefährliche Aktionen** werden serverseitig bestätigt und gesperrt:
+  - Power und Update brauchen ein ausdrückliches Bestätigungsfeld und werden nicht doppelt ausgeführt.
+  - Der aktive Fall und Fälle mit laufender Sichtung können nicht gelöscht werden.
+  - Power-, Update- und Scanaktionen schließen sich gegenseitig aus.
+- **Dateizugriff:** Inhalte des Beweismediums werden nur deskriptorbasiert, ohne Verfolgung von Symlinks und nur als reguläre Dateien auf dem verifizierten Dateisystem geöffnet. Symlinks werden als eigene Objekte dokumentiert.
+- **Medienidentität:** Sie wird von der Auswahl bis zum letzten Scanschritt geprüft. Bei einer Abweichung wird keine Sichtung registriert, der Fehlversuch wird auditiert und das Gerät in Quarantäne gesetzt.
+- **Parser:** ZIP und ISO laufen in einem eigenen, eingeschränkten Prozess. Das ist keine vollständige Sandbox, und 7-Zip läuft weiter mit root-Rechten.
 
-Vorhandene Sperren für aktive Fälle, Scans und Updates sowie die Signaturprüfung von Offline-Paketen müssen erhalten bleiben. Bei zusätzlicher Content-Type-Prüfung benötigt der Offline-Upload weiterhin seinen Binärtyp; eine pauschale JSON-Pflicht wäre falsch. Maßnahmen und Abnahmetests: [Gegenprüfung K4/K5](docs/AUDIT_ALPHA84_TODOS.md).
+## Verbleibende Sicherheitsrisiken
 
-## Ergänzung Alpha 86: abgegrenzte Metadatenrouten
-
-Neue Zeitraumauswertungsrouten und erweiterte Dateiabfragen prüfen Host und Browser-Origin; neue POSTs verlangen JSON und einen zufälligen pro Dienststart gültigen CSRF-Header. Fall-/Medienzuordnung, Kennungen, explizite IANA-Zone, private Pfade, Quellen- und Versionsprüfsummen werden serverseitig geprüft. Fremde Origin-/Host-/CSRF-Anfragen werden vor einer Mutation abgewiesen. Versionsveröffentlichung ersetzt keine bestehende Datei; Staging, Symlinks und nicht registrierte Crash-Waisen sind vom Export ausgeschlossen.
-
-Dies ist keine Benutzeranmeldung und kein globaler Sicherheitsabschluss. Die alten Scan-, Power-, Update-, Lösch- und sonstigen Export-/Leserouten behalten ihren gesonderten Auditbedarf. Die oben beschriebenen Legacy-Lücken bleiben bestehen; Alpha 86 ist keine uneingeschränkte Einsatzfreigabe. Gegen einen Angreifer mit Schreibzugriff auf Daten und Audit sind SHA-256-Nachweise allein kein Manipulationsschutz. Einzelheiten: [Datenmodell und API-Grenze](docs/metadata-evaluations.md).
+- Kein HTTPS. Passphrase und Sitzungscookie werden über HTTP übertragen. Das ist ein **Freigabeblocker** für jede Dateivorschau und für vertrauliche Inhalte.
+- Der Webdienst läuft als root. Die systemd-Härtung ist konservativ und auf dem Pi ungeprüft. Die Trennung in einen unprivilegierten Webdienst und einen privilegierten Helfer ist ein verbindlicher Folgeauftrag.
+- nginx lässt weiterhin alle privaten IPv4-Netze zu. Die Entsperrung ist die eigentliche Zugriffsgrenze.
+- Automounter werden erkannt, aber nicht verhindert. Softwareseitiger Schreibschutz ersetzt keinen Hardware-Schreibblocker.
+- Audit und Prüfsummenmanifest sind ohne Signatur nicht manipulationsfest gegen jemanden mit Schreibzugriff auf die Ablage.
+- Alle Nachweise stammen aus synthetischen lokalen Tests. Die Hardwareabnahme steht aus.
 
 ## Sicherheitsprobleme melden
 
@@ -33,8 +42,10 @@ Folgendes darf nie in das Repository gelangen:
 - lokale `.env`- beziehungsweise `triage.env`-Dateien
 - persönliche SSH-Starter mit realen Hosts und Schlüsselpfaden
 
-Die Fallentfernung besitzt kein Passwort und ist keine Benutzer- oder Rollenverwaltung. Gegen versehentliche Bedienung verlangt der Dialog eine fallbezogene Doppelbestätigung. Entfernte Fallordner bleiben im Papierkorb erhalten, aber ein Rückimport in den Fallindex fehlt noch. Das Dashboard sperrt das Löschen aktiver Fälle; die zusätzliche Fall-/Scanprüfung im DELETE-Endpunkt ist noch offen. Die Oberfläche darf deshalb nur im kontrollierten Testnetz betrieben werden; siehe [Projektstand](docs/project-status.md).
+- die Datei `/etc/forensic-triage/web-auth.json` (Passphrase-Hash) oder Kopien davon
+
+Die Fallentfernung verlangt eine entsperrte Sitzung und eine fallbezogene Bestätigung. Sie ist für den aktiven Fall und während einer Sichtung dieses Falls serverseitig gesperrt. Es gibt keine Rollenverwaltung. Entfernte Fallordner bleiben im Papierkorb, ein Rückimport in den Fallindex fehlt noch. Die Oberfläche darf weiterhin nur im kontrollierten Testnetz betrieben werden; siehe [Projektstand](docs/project-status.md).
 
 ## English
 
-TRIAGE//BOX is an alpha prototype with no version approved for unvalidated operational evidence handling. Do not publish vulnerability details, case data, credentials, or device identifiers in public issues. Use GitHub private vulnerability reporting when available. The service is unauthenticated and must remain on a controlled test network. Case removal uses case-specific double confirmation and preserves files in trash, but has no supported index re-import. Active-case deletion is blocked in the dashboard, not yet by the DELETE endpoint.
+TRIAGE//BOX is an alpha prototype with no version approved for unvalidated operational evidence handling. Do not publish vulnerability details, case data, credentials, or device identifiers in public issues. Use GitHub private vulnerability reporting when available. Since Alpha 87 every API route requires a local web unlock (scrypt-hashed device passphrase, session cookie, session-bound CSRF). There is still no HTTPS and the service still runs as root, so it must remain on a controlled test network. See docs/security-architecture.md.

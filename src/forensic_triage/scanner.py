@@ -22,7 +22,11 @@ from .container_inventory import (
 )
 from .backup_detection import find_backup_hints, summarize_backup_hints
 from .crypto_rules import bundled_rules, find_file_hints
-from .device import SafetyError, enforce_read_only, inspect_device
+from .device import (
+    ForeignMountError, IdentityInsufficientError, IdentityMismatchError, SafetyError, confirm_identity,
+    enforce_read_only, host_mounts_for, inspect_device,
+)
+from .evidence_access import ACCESS_LAYER_VERSION, object_type_for_tsk
 from .filesystem import filesystem_type, parse_fls
 from .fast_inventory import InventoryCleanupError, partition_path_for_start, readonly_mount_inventory
 from .keywords import build_hits, load_profile
@@ -59,9 +63,61 @@ def _mount_quality(partition, info):
         partition["scan_status"] = "partial" if info.get("inventory_successful_entries", 0) else "failed"
 
 
+SCANNER_SECURITY_VERSION = 2  # 1 = up to Alpha 86, 2 = Alpha 87 access/identity protections
+JOURNAL_SAFE_OPTIONS = {"ext3": "noload", "ext4": "noload", "xfs": "norecovery"}
+
+
+def _journal_options(filesystem: str) -> str:
+    """Mount options that forbid journal replay on journaled filesystems."""
+    lowered = filesystem.casefold()
+    for name, option in JOURNAL_SAFE_OPTIONS.items():
+        if lowered.startswith(name):
+            return option
+    return ""
+
+
+def _split_objects(files: list[dict[str, Any]], slot: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separate regular files from symlinks/special objects (TSK bodyfile records)."""
+    regular, special = [], []
+    for item in files:
+        object_type = item.get("object_type") or object_type_for_tsk(str(item.get("tsk_type", "r/r")))
+        if object_type == "regular":
+            regular.append(item)
+        else:
+            special.append({"partition_slot": slot, "path": item.get("path"), "object_type": object_type,
+                            "tsk_type": item.get("tsk_type"), "source": "tsk_fls", "followed": False,
+                            "entry_size": item.get("size"),
+                            **{key: item.get(key) for key in ("uid", "gid", "atime", "mtime", "ctime", "crtime")}})
+    return regular, special
+
+
+def _identity_record(status: str, *, expected=None, confirmed=None, strength=None, binding=None,
+                     error: Exception | None = None) -> dict[str, Any]:
+    record: dict[str, Any] = {"identity_version": 1, "status": status, "expected": expected,
+                              "confirmed": confirmed, "strength": strength,
+                              "binding": binding.record() if binding is not None else None}
+    if isinstance(error, IdentityMismatchError):
+        record.update(stage=error.stage, mismatches=error.mismatches, observed=error.observed)
+    if error is not None:
+        record["error"] = str(error)
+    return record
+
+
+def _check_host_mounts(binding, stage: str) -> None:
+    if binding is None:
+        return
+    devices = {binding.anchor_maj_min, *(item.get("maj_min") for item in binding.confirmed.get("partitions", []))}
+    mounts = host_mounts_for({item for item in devices if item})
+    if mounts:
+        raise ForeignMountError(
+            f"Fremder Zugriff auf das Medium erkannt (z. B. Automounter) beim Prüfpunkt {stage}: {mounts}. "
+            "Sichtung abgebrochen."
+        )
+
+
 def _inventory_optical_medium(
     device: Path, mode: str, raw_dir: Path,
-    case_period: dict[str, Any] | None = None,
+    case_period: dict[str, Any] | None = None, binding=None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Inventory a CD/DVD filesystem that lives directly on the drive node."""
     partition: dict[str, Any] = {
@@ -87,13 +143,22 @@ def _inventory_optical_medium(
             fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", str(device)])
             (raw_dir / "fls_OPT.txt").write_text(fls_output, encoding="utf-8")
             files, directories = parse_fls(fls_output, "OPT")
+            files, special = _split_objects(files, "OPT")
+            if special:
+                partition["filesystem_objects"] = special
             partition["inventory_method"] = "tsk_fls"
             containers = empty_catalog("unavailable_in_tsk_mode")
         elif mode == "fast":
+            extra = {"expected_source": binding.anchor_maj_min} if binding is not None else {}
             if case_period:
-                files, directories, mount_info, containers = _mount_inventory(device, "OPT", case_period=case_period)
+                files, directories, mount_info, containers = _mount_inventory(device, "OPT", case_period=case_period, **extra)
             else:
-                files, directories, mount_info, containers = _mount_inventory(device, "OPT")
+                files, directories, mount_info, containers = _mount_inventory(device, "OPT", **extra)
+            special = mount_info.pop("filesystem_objects", [])
+            if special:
+                partition["filesystem_objects"] = special
+            if binding is not None:
+                binding.verify("nach_inventar:OPT")
             write_json(raw_dir / "fast_mount_OPT.json", mount_info)
             partition["partition_device"] = str(device)
             partition["inventory_method"] = "kernel_readonly_mount"
@@ -103,6 +168,8 @@ def _inventory_optical_medium(
         if mode == "fast":
             _mount_quality(partition, mount_info)
         return files, directories, [partition], containers
+    except (IdentityMismatchError, ForeignMountError):
+        raise
     except Exception as exc:
         partition["scan_status"] = "unsupported_or_error"
         partition["error"] = str(exc)
@@ -121,6 +188,7 @@ def scan(
     filetype_catalog: dict[str, Any] | None = None,
     crypto_rules: dict[str, Any] | None = None,
     case_period: dict[str, Any] | None = None,
+    expected_identity: dict[str, Any] | None = None,
 ) -> Path:
     case_period = period_snapshot(
         (case_period or {}).get("date_from"), (case_period or {}).get("date_to"),
@@ -142,21 +210,45 @@ def scan(
     handler = logging.FileHandler(result_dir / "scan.log", encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     scan_logger.addHandler(handler)
+    binding = None
+    confirmed_identity = None
+    strength = None
     try:
         scan_logger.info("scan start evidence=%s device=%s", evidence, device)
         write_json(result_dir / "filetype-catalog.json", catalog)
 
         device_info = inspect_device(device)
-        enforce_read_only(device)
+        if expected_identity is not None:
+            try:
+                confirmed_identity, binding, strength = confirm_identity(device, expected_identity)
+                _check_host_mounts(binding, "nach_schreibschutz")
+            except (IdentityMismatchError, IdentityInsufficientError, ForeignMountError) as exc:
+                write_json(result_dir / "identity.json", _identity_record(
+                    "mismatch" if isinstance(exc, IdentityMismatchError) else "refused",
+                    expected=expected_identity, error=exc))
+                scan_logger.error("identity check refused scan: %s", exc)
+                raise
+        else:
+            enforce_read_only(device)
         device_info["read_only_verified"] = True
         device_info["evidence"] = evidence
         device_info["scan_mode"] = mode
+        device_info["scanner_security_version"] = SCANNER_SECURITY_VERSION
+        if confirmed_identity is not None:
+            device_info["confirmed_identity"] = confirmed_identity
+            device_info["identity_strength"] = strength
         write_json(result_dir / "device.json", device_info)
+        filesystem_objects: list[dict[str, Any]] = []
 
         if device_info.get("type") == "rom":
-            all_files, all_directories, partitions, container_catalog = _inventory_optical_medium(device, mode, raw_dir, case_period)
+            all_files, all_directories, partitions, container_catalog = _inventory_optical_medium(
+                device, mode, raw_dir, case_period, binding)
         else:
+            if binding is not None:
+                binding.verify("vor_partitionsanalyse")
             mmls_output = _command(["mmls", str(device)])
+            if binding is not None:
+                binding.verify("nach_partitionsanalyse")
             (raw_dir / "mmls.txt").write_text(mmls_output, encoding="utf-8")
             partitions = parse_mmls(mmls_output)
 
@@ -180,10 +272,19 @@ def scan(
                         fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", "-o", offset, str(device)])
                         (raw_dir / f"fls_{slot}.txt").write_text(fls_output, encoding="utf-8")
                         files, directories = parse_fls(fls_output, slot)
+                        files, special = _split_objects(files, slot)
+                        filesystem_objects.extend(special)
                         partition["inventory_method"] = "tsk_fls"
                         containers = empty_catalog("unavailable_in_tsk_mode")
                     elif mode == "fast":
                         partition_device = partition_path_for_start(device, partition["start_sector"])
+                        extra: dict[str, Any] = {}
+                        if binding is not None:
+                            extra["expected_source"] = binding.verify_partition(partition_device, partition["start_sector"])
+                            journal = _journal_options(str(partition.get("filesystem", "")))
+                            if journal:
+                                extra["extra_options"] = journal
+                                partition["journal_replay_disabled"] = journal
                         remaining_limits = ContainerLimits(
                             seconds=max(0.0, container_deadline - time.monotonic()),
                             max_containers=max(0, configured_container_limits.max_containers - indexed_containers),
@@ -191,9 +292,13 @@ def scan(
                             max_total_entries=max(0, configured_container_limits.max_total_entries - indexed_entries),
                         )
                         files, directories, mount_info, containers = _mount_inventory(
-                            partition_device, slot, remaining_limits, case_period,
+                            partition_device, slot, remaining_limits, case_period, **extra,
                         )
+                        filesystem_objects.extend(mount_info.pop("filesystem_objects", []))
                         write_json(raw_dir / f"fast_mount_{slot}.json", mount_info)
+                        if binding is not None:
+                            binding.verify(f"nach_inventar:{slot}")
+                            _check_host_mounts(binding, f"nach_inventar:{slot}")
                         partition["partition_device"] = str(partition_device)
                         partition["inventory_method"] = "kernel_readonly_mount"
                     else:
@@ -215,6 +320,8 @@ def scan(
                         if mount_info.get("cleanup_failed") or mount_info.get("interrupted"):
                             scan_logger.error("safe cleanup failed for partition %s; no further media reads: %s", slot, mount_info.get("cleanup_error", "cleanup failed"))
                             break
+                except (IdentityMismatchError, ForeignMountError):
+                    raise
                 except subprocess.TimeoutExpired as exc:
                     partition.update(scan_status="failed", error=str(exc), interrupted=True)
                     scan_logger.exception("partition command timed out; no further media reads")
@@ -224,6 +331,8 @@ def scan(
                     partition["error"] = str(exc)
                     scan_logger.warning("partition %s skipped: %s", slot, exc)
             container_catalog = merge_catalogs(container_catalogs)
+        for partition in partitions:
+            filesystem_objects.extend(partition.pop("filesystem_objects", []) or [])
 
         apply_catalog(all_files, container_catalog, catalog)
         rule_snapshot = crypto_rules or bundled_rules()
@@ -302,6 +411,27 @@ def scan(
             }
         )
 
+        object_counts: dict[str, int] = {}
+        for item in filesystem_objects:
+            object_counts[str(item.get("object_type"))] = object_counts.get(str(item.get("object_type")), 0) + 1
+        summary.update({
+            "scanner_security_version": SCANNER_SECURITY_VERSION,
+            "evidence_access_version": ACCESS_LAYER_VERSION,
+            "inventory_object_policy": "regular_files_only",
+            "filesystem_object_counts": object_counts,
+            "symlink_count": object_counts.get("symlink", 0),
+            "special_object_count": sum(object_counts.values()) - object_counts.get("symlink", 0),
+            "identity_strength": (strength or {}).get("level") if expected_identity is not None else "not_checked",
+        })
+        if binding is not None:
+            binding.verify("abschluss", full=True)
+            _check_host_mounts(binding, "abschluss")
+            write_json(result_dir / "identity.json", _identity_record(
+                "confirmed", expected=expected_identity, confirmed=confirmed_identity, strength=strength, binding=binding))
+        write_json(result_dir / "filesystem-objects.json", {
+            "version": 1, "policy": "Symlinks und Sonderobjekte werden dokumentiert, nie verfolgt oder geöffnet.",
+            "counts": object_counts, "objects": filesystem_objects,
+        })
         write_json(result_dir / "partitions.json", partitions)
         write_files_csv(result_dir / "files.csv", all_files)
         write_json(result_dir / "container-index.json", container_catalog)
@@ -315,6 +445,16 @@ def scan(
                 raise ValueError(f"fixture validation failed; see {result_dir / 'validation.json'}")
         scan_logger.info("scan %s files=%d directories=%d", summary["scan_status"], len(all_files), len(all_directories))
         return result_dir
+    except (IdentityMismatchError, IdentityInsufficientError, ForeignMountError) as exc:
+        exc.result_dir = str(result_dir)  # technical evidence stays, but is never registered as a scan
+        if not (result_dir / "identity.json").exists() or isinstance(exc, ForeignMountError):
+            write_json(result_dir / "identity.json", _identity_record(
+                "mismatch" if isinstance(exc, IdentityMismatchError) else "foreign_mount",
+                expected=expected_identity, confirmed=confirmed_identity, strength=strength, binding=binding, error=exc))
+        scan_logger.error("identity binding lost; scan results discarded: %s", exc)
+        raise
     finally:
+        if binding is not None:
+            binding.close()
         scan_logger.removeHandler(handler)
         handler.close()

@@ -1,13 +1,35 @@
 # TRIAGE//BOX local reverse proxy. The scanner itself stays on 127.0.0.1:8787.
-# Only hosts connected to the private TRIAGEBOX hotspot may reach the UI.
+# Network allow-lists are only a first filter: since Alpha 87 every API route
+# additionally requires the web unlock (session + CSRF) in the Python service.
+# Brake on unlock attempts before they reach the service (per client address).
+limit_req_zone $binary_remote_addr zone=triagebox_unlock:1m rate=6r/m;
+
 server {
     listen 80 default_server;
     server_name triagebox.local triagebox;
     # Signed offline release packages are bounded again by the Python service.
     client_max_body_size 256m;
 
+    server_tokens off;
     access_log /var/log/nginx/forensic-triage.access.log;
     error_log /var/log/nginx/forensic-triage.error.log warn;
+
+    location = /api/auth/login {
+        allow 127.0.0.1;
+        allow ::1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        limit_req zone=triagebox_unlock burst=5 nodelay;
+        limit_req_status 429;
+        client_max_body_size 8k;
+        proxy_pass http://127.0.0.1:@WEB_PORT@;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
 
     location / {
         allow 127.0.0.1;
