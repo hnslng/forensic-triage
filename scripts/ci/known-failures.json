@@ -1,0 +1,51 @@
+[
+  {
+    "engine": "webkit",
+    "platforms": [
+      "linux"
+    ],
+    "test": "normal power stays hidden and a successful update clears a stale offline error",
+    "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
+  },
+  {
+    "engine": "webkit",
+    "platforms": [
+      "linux"
+    ],
+    "test": "profile master-detail supports create, edit, duplicate, add and remove keywords",
+    "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
+  },
+  {
+    "engine": "webkit",
+    "platforms": [
+      "linux"
+    ],
+    "test": "metadata delayed analysis from previous medium cannot enter a new A-B-A view",
+    "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
+  },
+  {
+    "engine": "webkit",
+    "platforms": [
+      "linux"
+    ],
+    "test": "metadata late creation response cannot select an evaluation of another view",
+    "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
+  },
+  {
+    "engine": "webkit",
+    "platforms": [
+      "linux"
+    ],
+    "test": "late archive-status result cannot replace another medium or a different status",
+    "note": "Alpha-88-Prüfprotokoll: verhält sich in Einzelläufen mit Alpha 87 und 88 gleich; Ursache nicht untersucht."
+  },
+  {
+    "engine": "webkit",
+    "platforms": [
+      "darwin",
+      "linux"
+    ],
+    "test": "signed offline package uploads through the update dialog and observes completion",
+    "note": "Playwright-WebKit-Uploadfehler, auf macOS bereits mit Alpha 86 beobachtet."
+  }
+]

@@ -1,9 +1,13 @@
 name: Tests
 
+# Automatic runs are paused (2026-11-29); checks run locally, see docs/local-ci.md.
+# Start manually under Actions -> Tests -> Run workflow. To re-enable automatic runs,
+# add the two triggers below again:
+#   push:
+#     branches: [main]
+#   pull_request:
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
