@@ -4,6 +4,21 @@
 
 Stand: **22. Oktober 2026**. Grundlage: der vom Projektinhaber übergebene Prüfbericht zu Alpha 82, gegengeprüft am lokalen Alpha-84-Code (`v0.2.0-alpha.84`, Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`) samt nachfolgender Dokumentation. Keine Programm-, Installer- oder Systemänderung bei dieser Gegenprüfung. Keine Server-/GitHub-Zugriffe, keine Prüfung oder Änderung am FCA-Projekt.
 
+## Ergänzung 29.11.2026 / Alpha 88: Gegenreview zu Alpha 87 und Linux-Prüfung
+
+Die Statusangaben zu Alpha 87 in der folgenden Tabelle R1–R14 waren teilweise zu günstig. Befunde N1–N21 stammen aus Gegenreview und Linux-Testumgebung.
+
+| ID | Befund | Alpha 88 | Nachweis |
+|---|---|---|---|
+| N1, N16 | ein Archiv unterdrückt alle ZIP/ISO; Backslash-Namen | softwareseitig behoben | `test_alpha88_archives.py`, Linux-Fixtures |
+| N2, N18 | Update/Installation brechen ab, Parsercode unlesbar | softwareseitig behoben | Online-, Offline-Update und Installation in der VM; root-CI |
+| N3 | `ProtectClock` sperrt Geräte | nicht bestätigt (systemd 257) | Gegenprobe in der VM; Pi-Prüfung offen |
+| N4, N5 | Nicht-UTF-8 bricht ab; Symlink-Namen unsichtbar | softwareseitig behoben; Explorer listet Objekte nicht | `test_alpha88_names.py`, Linux-Fixtures |
+| N6–N9 | Löschsperre, Leerlaufsperre, Sperrbildschirm, Aussperrung | softwareseitig behoben | `test_alpha88_web.py`, Browsertests, Live-Proben in der VM |
+| N19, N20 | Isolationsnachweis verworfen; Port in Host-Header | softwareseitig behoben | Tests, VM |
+| N21 | `User=root` plus Härtung verhindert Rechtewechsel im Dienst | softwareseitig behoben | Dienstscan in der VM, CI-Prüfung |
+| N10–N15, N17, R3 | Gleichzeitigkeit, Identitätslücke, Cookie, Anmeldeparallelität, Parserbudget, Teilinventar u. a. | offen (N15 teilweise durch Testumgebung) | – |
+
 ## Ergänzung 28.11.2026 / Alpha 87: unabhängiger Review zu Alpha 86
 
 Grundlage: der unabhängige Reviewbericht `REVIEW_ALPHA86_UNABHAENGIG.md` (lokal außerhalb des Repositorys, nicht veröffentlicht). Jeder Befund wurde gegen den Code von `v0.2.0-alpha.86` (`d5dcb9e`) geprüft. Status: **offen**, **teilweise behoben**, **softwareseitig behoben**, **Hardwareprüfung ausstehend**, **nicht bestätigt**. Ein Befund gilt nur dann als behoben, wenn ein Test ihn nachweist. Architektur und Grenzen: [Sicherheitsarchitektur](security-architecture.md). Prüfnachweis: [validation-2026-11-28-alpha87.md](validation-2026-11-28-alpha87.md).

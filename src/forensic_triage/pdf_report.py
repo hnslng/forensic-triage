@@ -260,6 +260,9 @@ def build_case_pdf(
             if summary.get("scan_status") != "complete":
                 content = "ACHTUNG: Sichtung unvollständig oder fehlgeschlagen. 0 Dateien belegt keinen leeren Datenträger. " + INCOMPLETE_NOTICE + " " + content
             content += f" · Inventarisierungsfehler: {summary.get('scan_error_count', 'unbekannt')} · Partitionen: {', '.join(summary.get('scan_affected_partitions', [])) or 'nicht dokumentiert'}"
+            for notice in (summary.get("scan_archive_notice"), summary.get("scan_object_notice")):
+                if notice:
+                    content += f" · {notice}"
             if row.get("attempt_only") or summary.get("scan_inventory_present") is False:
                 content = summary.get("scan_quality_label", LABELS["unknown"]) + ". " + NO_INVENTORY
         period_text = (f"{row.get('period_date_from')} – {row.get('period_date_to')} · {row.get('period_timezone') or 'lokale Systemzeit'}"

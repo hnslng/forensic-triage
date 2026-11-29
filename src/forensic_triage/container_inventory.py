@@ -23,6 +23,9 @@ from .container_parser import PARSER_ISOLATION_VERSION
 
 
 SUPPORTED_CONTAINER_EXTENSIONS = {"zip": "zip", "iso": "iso", "7z": "7z", "rar": "rar"}
+# The software could not search an archive (as opposed to a property of the evidence).
+TECHNICAL_FAILURES = {"parser_failed", "parser_unavailable", "parser_resource_limit", "tool_unavailable",
+                      "access_denied"}
 
 
 @dataclass(frozen=True)
@@ -274,6 +277,7 @@ def _index_7zip_archive(
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"},
             pass_fds=(fd,),
             preexec_fn=_limit_external_parser,
+            errors="replace",
         )
     except subprocess.TimeoutExpired:
         return {
@@ -333,13 +337,12 @@ def index_opened_python_container(fd: int, container_format: str, limits: Contai
                 return _index_iso(handle, limits, deadline, total)
         return {"status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
                 "entries": [], "error": "Format nicht für den Parserprozess vorgesehen"}
-    except (OSError, ValueError, AttributeError, EOFError, zipfile.BadZipFile,
-            pycdlib.pycdlibexception.PyCdlibException) as exc:
-        return {"status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
-                "entries": [], "error": f"{type(exc).__name__}: {exc}"[:300]}
     except MemoryError:
         return {"status": "parser_resource_limit", "encrypted": False, "truncated": True,
                 "entries": [], "error": "Speicherlimit des Parserprozesses erreicht"}
+    except Exception as exc:  # hostile input must only ever affect its own archive
+        return {"status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
+                "entries": [], "error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _parser_command() -> list[str]:
@@ -350,9 +353,9 @@ def _parser_command() -> list[str]:
     return command
 
 
-def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimits,
-                       seconds: float, total: int) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
-    """Index ZIP/ISO descriptors in one separate, restricted parser process."""
+def _spawn_parser(items: list[tuple[int, int, str]], limits: ContainerLimits, seconds: float,
+                  total: int) -> tuple[list[dict[str, Any]], bool, str]:
+    """Run one parser process; return its protocol lines, a timeout flag and a start error."""
     request = {
         "items": [{"index": index, "fd": fd, "format": fmt} for index, fd, fmt in items],
         "seconds": seconds, "total_entries": total, "memory_mb": _parser_memory_mb(),
@@ -362,35 +365,80 @@ def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimit
                    "max_total_entries": limits.max_total_entries},
     }
     environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
-                   "PYTHONDONTWRITEBYTECODE": "1"}
-    # Import exactly the code base of this worker (installed package or source tree).
-    environment["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
-    failure: dict[str, Any] = {}
+                   "PYTHONDONTWRITEBYTECODE": "1",
+                   # Import exactly the code base of this worker (installed package or source tree).
+                   "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
     try:
         process = subprocess.Popen(
-            _parser_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, pass_fds=tuple(fd for _index, fd, _fmt in items), cwd="/", env=environment,
-            start_new_session=True,
+            _parser_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, errors="replace", pass_fds=tuple(fd for _index, fd, _fmt in items), cwd="/",
+            env=environment, start_new_session=True,
         )
     except OSError as exc:
-        failure = {"status": "parser_unavailable", "error": f"Parserprozess nicht startbar: {exc}"[:300]}
-        return {}, {"started": False, **failure}
+        return [], False, f"Parserprozess nicht startbar: {exc}"[:300]
+    timed_out = False
     try:
-        stdout, _stderr = process.communicate(json.dumps(request), timeout=seconds + 2.0)
+        stdout, _ = process.communicate(json.dumps(request), timeout=seconds + 2.0)
     except subprocess.TimeoutExpired:
+        timed_out = True
         process.kill()
-        process.communicate()
-        return {}, {"started": True, "status": "limit_reached", "timed_out": True,
-                    "error": "Zeitlimit des Parserprozesses erreicht"}
-    try:
-        response = json.loads(stdout[: 64 * 1024 * 1024] or "{}")
-    except json.JSONDecodeError:
-        response = {}
-    if process.returncode != 0 or not response.get("ok"):
-        detail = str(response.get("error") or f"Parserprozess beendet (Code {process.returncode})")
-        return {}, {"started": True, "status": "parser_failed", "error": detail[:300]}
-    results = {int(item["index"]): item for item in response.get("results", [])}
-    return results, {"started": True, **response.get("isolation", {})}
+        stdout, _ = process.communicate()  # results already written stay usable
+    messages: list[dict[str, Any]] = []
+    for line in (stdout or "")[: 64 * 1024 * 1024].splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict):
+            messages.append(message)
+    return messages, timed_out, ""
+
+
+def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimits,
+                       seconds: float, total: int) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """Index ZIP/ISO descriptors in separate, restricted parser processes.
+
+    If a process dies on one archive, only that archive is marked as failed and
+    a new process continues with the remaining ones within the same time budget.
+    """
+    results: dict[int, dict[str, Any]] = {}
+    isolation: dict[str, Any] = {"started": False}
+    pending = list(items)
+    deadline = time.monotonic() + seconds
+    while pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            for index, _fd, _fmt in pending:
+                results[index] = {"index": index, "skipped": True}
+            break
+        entries = sum(len(item.get("entries", [])) for item in results.values())
+        messages, timed_out, start_error = _spawn_parser(pending, limits, remaining, total + entries)
+        started = next((m["isolation"] for m in messages if "isolation" in m), None)
+        if started is None:
+            fatal = next((m["fatal"] for m in messages if "fatal" in m), "")
+            status = "limit_reached" if timed_out else "parser_unavailable" if start_error else "parser_failed"
+            error = start_error or fatal or ("Zeitlimit des Parserprozesses erreicht" if timed_out
+                                             else "Parserprozess ohne Ergebnis beendet")
+            for index, _fd, _fmt in pending:
+                results[index] = {"index": index, "status": status, "error": error, "entries": [],
+                                  "truncated": timed_out}
+            break
+        isolation = {"started": True, **started}
+        for message in messages:
+            if "index" in message:
+                results[int(message["index"])] = message
+        pending = [item for item in pending if item[0] not in results]
+        if not pending:
+            break
+        if timed_out:
+            for index, _fd, _fmt in pending:
+                results[index] = {"index": index, "status": "limit_reached", "entries": [], "truncated": True,
+                                  "error": "Zeitlimit des Parserprozesses erreicht"}
+            break
+        failed = pending.pop(0)[0]  # the process died while working on this archive
+        results[failed] = {"index": failed, "status": "parser_failed", "entries": [], "truncated": False,
+                           "error": "Parserprozess bei diesem Archiv abgebrochen"}
+    return results, isolation
 
 
 def index_containers(
@@ -452,9 +500,7 @@ def index_containers(
                 for index, _fd, _fmt in python_items:
                     outcome = parsed.get(index)
                     if outcome is None:
-                        records[index].update(status=isolation.get("status", "parser_failed"),
-                                              error=isolation.get("error", "Parserprozess ohne Ergebnis"),
-                                              truncated=bool(isolation.get("timed_out")))
+                        records[index].update(status="parser_failed", error="Parserprozess ohne Ergebnis")
                     elif outcome.get("skipped"):
                         records[index].update(status="limit_reached", truncated=True,
                                               error="Containerlimit vor diesem Archiv erreicht")
@@ -470,7 +516,11 @@ def index_containers(
                                           error="Containerlimit vor diesem Archiv erreicht")
                     stop = True
                     continue
-                indexed = _index_7zip_archive(handle.fd, selected_limits, deadline, total)
+                try:
+                    indexed = _index_7zip_archive(handle.fd, selected_limits, deadline, total)
+                except Exception as exc:  # one archive must not abort the others or the partition
+                    indexed = {"status": "parser_failed", "entries": [], "truncated": False,
+                               "error": f"{type(exc).__name__}: {exc}"[:300]}
                 records[index].update(indexed)
                 total += len(indexed.get("entries", []))
                 stop = bool(indexed.get("truncated"))
@@ -486,6 +536,8 @@ def index_containers(
             result["status"] = "limit_reached"
             result["truncated"] = True
 
+    if any(record.get("status") in TECHNICAL_FAILURES for record in records):
+        result["status"] = "incomplete"
     result["duration_seconds"] = round(time.monotonic() - started, 3)
     result["access_denied"] = access_denied
     result["security"] = {
@@ -512,21 +564,53 @@ def index_containers(
 def merge_catalogs(catalogs: Iterable[dict[str, Any]]) -> dict[str, Any]:
     merged = empty_catalog()
     policies: list[dict[str, Any]] = []
+    securities: list[dict[str, Any]] = []
+    access_denied = 0
     for catalog in catalogs:
+        if catalog.get("security"):
+            securities.append(catalog["security"])
+        access_denied += int(catalog.get("access_denied", 0))
         merged["containers"].extend(catalog.get("containers", []))
         merged["containers_seen"] += int(catalog.get("containers_seen", 0))
         merged["containers_indexed"] += int(catalog.get("containers_indexed", 0))
         merged["entries_indexed"] += int(catalog.get("entries_indexed", 0))
         merged["duration_seconds"] += float(catalog.get("duration_seconds", 0))
-        if catalog.get("status") != "ok":
+        if catalog.get("status") != "ok" and merged["status"] != "incomplete":
             merged["status"] = str(catalog.get("status"))
         merged["truncated"] = bool(merged["truncated"] or catalog.get("truncated"))
         if catalog.get("policy"):
             policies.append(catalog["policy"])
     merged["duration_seconds"] = round(float(merged["duration_seconds"]), 3)
+    if securities:
+        merged["access_denied"] = access_denied
+        merged["security"] = {**securities[0],
+                              "external_7zip_privileged": any(s.get("external_7zip_privileged") for s in securities),
+                              "python_parser": next((s["python_parser"] for s in securities
+                                                     if s.get("python_parser", {}).get("started")),
+                                                    securities[0].get("python_parser"))}
     if policies:
         merged["policy"] = policies[0]
     return merged
+
+
+def archive_search_summary(catalog: dict[str, Any]) -> dict[str, Any]:
+    """Which archives were seen but not (fully) searched, for quality and reports."""
+    by_status: dict[str, int] = {}
+    examples: list[dict[str, str]] = []
+    for record in catalog.get("containers", []):
+        status = str(record.get("status", "unknown"))
+        if status == "ok":
+            continue
+        by_status[status] = by_status.get(status, 0) + 1
+        if len(examples) < 20:
+            examples.append({"path": str(record.get("path", "")), "status": status})
+    skipped = max(0, int(catalog.get("containers_seen", 0)) - len(catalog.get("containers", [])))
+    if skipped:
+        by_status["not_reached"] = skipped
+    return {"complete": not by_status, "containers_seen": int(catalog.get("containers_seen", 0)),
+            "unsearched": sum(by_status.values()),
+            "technical_failures": sum(count for status, count in by_status.items() if status in TECHNICAL_FAILURES),
+            "by_status": by_status, "examples": examples}
 
 
 def virtual_files(catalog: dict[str, Any]) -> list[dict[str, Any]]:

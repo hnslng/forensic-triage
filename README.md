@@ -1,8 +1,8 @@
 # TRIAGE//BOX
 
-**Version 0.2.0-alpha.87 · private Alpha-Entwicklungsfassung · Deutsch / English**
+**Version 0.2.0-alpha.88 · private Alpha-Entwicklungsfassung · Deutsch / English**
 
-Alpha 87 ist ein Sicherheits- und Integritätsrelease: Web-Entsperrung mit zentraler API-Prüfung, deskriptorbasierter Dateizugriff ohne Symlink-Verfolgung, isolierter ZIP/ISO-Parser und durchgehend geprüfte Medienidentität. Nach einem Update muss die Passphrase am Gerät gesetzt werden: `sudo forensic-triage-web-passphrase`. [Sicherheitsarchitektur](docs/security-architecture.md). Alpha 86 ergänzte versionierte Zeitraumauswertungen aus gespeicherten USB-Metadaten, B/M/C/A- und Stichworttransparenz sowie kombinierbare Explorerfilter. Originale Scanartefakte bleiben erhalten. [Bedienung und Grenzen](docs/metadata-evaluations.md). Pi-Installation und Hardwareabnahme dieser Version stehen aus.
+Alpha 88 korrigiert Alpha 87 (**Alpha 87 nicht installieren**): Update und Installation, Archivsuche, Namensbehandlung, Fall- und Sitzungssperren. [Prüfnachweis](docs/validation-2026-11-29-alpha88.md). Alpha 87 war ein Sicherheits- und Integritätsrelease: Web-Entsperrung mit zentraler API-Prüfung, deskriptorbasierter Dateizugriff ohne Symlink-Verfolgung, isolierter ZIP/ISO-Parser und durchgehend geprüfte Medienidentität. Nach einem Update muss die Passphrase am Gerät gesetzt werden: `sudo forensic-triage-web-passphrase`. [Sicherheitsarchitektur](docs/security-architecture.md). Alpha 86 ergänzte versionierte Zeitraumauswertungen aus gespeicherten USB-Metadaten, B/M/C/A- und Stichworttransparenz sowie kombinierbare Explorerfilter. Originale Scanartefakte bleiben erhalten. [Bedienung und Grenzen](docs/metadata-evaluations.md). Pi-Installation und Hardwareabnahme dieser Version stehen aus.
 
 > [!CAUTION]
 > **Nicht für ungeprüften Einsatz mit echten Beweismitteln freigegeben.** Das Projekt ist ein transparenter Entwicklungsprototyp. Es ersetzt weder validierte Forensikwerkzeuge noch Hardware-Schreibblocker, Verfahrensanweisungen oder eine fachliche Sicherstellungsentscheidung.
@@ -200,11 +200,11 @@ Vor realem Betrieb muss das Fallarchiv auf verschlüsseltem, zugriffsgeschützte
 
 ## Projektstatus
 
-- Paketversion: `0.2.0a87` (Python/PEP 440)
-- Git-/Releasebezeichnung: `v0.2.0-alpha.87`
-- aktueller Nachweis: [Alpha-87-Prüfprotokoll](docs/validation-2026-11-28-alpha87.md); Alpha-87-Installation und Pi-Hardwareabnahme stehen aus. Vorher: [Alpha-86-Prüfprotokoll](docs/validation-2026-11-01-alpha86.md). [Zeitraum-/Stichwortauswertung](docs/metadata-evaluations.md), [Scanqualität und Entscheidungen](docs/scan-quality.md).
+- Paketversion: `0.2.0a88` (Python/PEP 440)
+- Git-/Releasebezeichnung: `v0.2.0-alpha.88`
+- aktueller Nachweis: [Alpha-88-Prüfprotokoll](docs/validation-2026-11-29-alpha88.md) (Linux-VM); Pi-Installation und Hardwareabnahme stehen aus. Vorher: [Alpha-87-Prüfprotokoll](docs/validation-2026-11-28-alpha87.md), [Alpha-86-Prüfprotokoll](docs/validation-2026-11-01-alpha86.md). [Zeitraum-/Stichwortauswertung](docs/metadata-evaluations.md), [Scanqualität und Entscheidungen](docs/scan-quality.md).
 - offene Arbeiten: [vollständige Gegenprüfung K1–K5/W1–W9 mit priorisierten To-dos](docs/AUDIT_ALPHA84_TODOS.md)
-- automatisierte Tests: 495 Python-Prüfungen und 121 isolierte Chromium-Browserprüfungen; WebKit 120/121 (ein vorbestehender Playwright-WebKit-Uploadfehler, siehe Alpha-87-Nachweis). Synthetische Referenzen, unveränderte Original-Snapshots, B/M/C/A-/Stichwortstatistik, Filter/Pagination, API-Schutz, Exporte und schnelle Ansichtswechsel sind geprüft. Pi-Hardware und native Safari-Eingabe bleiben gesonderte Abnahmen.
+- automatisierte Tests: siehe [Alpha-88-Prüfnachweis](docs/validation-2026-11-29-alpha88.md). Pi-Hardware und native Safari-Eingabe bleiben gesonderte Abnahmen.
 - dokumentierter Sollvergleich: SanDisk/exFAT im beschriebenen VM-Test vom 26. August 2026
 - praktisch in Betrieb: Raspberry Pi 3B+, Hotspot/LAN, portfreie Adresse, USB-Sichtungen und bewusste Updates; drei reale USB-Sticks wurden bereits ausprobiert
 - offen: reale Android-/Samsung-Abnahme, erneuter iPhone-Zeitvergleich der neuen App-only-Version, vollständiger Probeeinsatz, systematische Parallel-/Störungstests, Datenwiederherstellung, Schutzkonzept und formale Freigabe

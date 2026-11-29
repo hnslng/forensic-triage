@@ -34,15 +34,18 @@ guard_owned=false
 write_status() {
   local state="$1" message="$2" available="${3:-}" current="${4:-}"
   install -d -m 0750 "$(dirname "$STATE_FILE")"
-  umask 077
-  {
-    printf 'STATE=%q\n' "$state"
-    printf 'MESSAGE=%q\n' "$message"
-    printf 'AVAILABLE_VERSION=%q\n' "$available"
-    printf 'CURRENT_VERSION=%q\n' "$current"
-    printf 'UPDATED_AT=%q\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  } >"${STATE_FILE}.new"
-  mv -f "${STATE_FILE}.new" "$STATE_FILE"
+  # Subshell: the restrictive umask must not leak into the release preparation.
+  (
+    umask 077
+    {
+      printf 'STATE=%q\n' "$state"
+      printf 'MESSAGE=%q\n' "$message"
+      printf 'AVAILABLE_VERSION=%q\n' "$available"
+      printf 'CURRENT_VERSION=%q\n' "$current"
+      printf 'UPDATED_AT=%q\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } >"${STATE_FILE}.new"
+    mv -f "${STATE_FILE}.new" "$STATE_FILE"
+  )
 }
 
 on_exit() {
@@ -74,8 +77,7 @@ if ! flock -n 9; then
   exit 0
 fi
 if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
-  umask 077
-  printf '%s\n' "$$" >"$GUARD_FILE"
+  (umask 077; printf '%s\n' "$$" >"$GUARD_FILE")
   guard_owned=true
 fi
 

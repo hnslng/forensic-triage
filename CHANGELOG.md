@@ -2,6 +2,21 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
+## [0.2.0-alpha.88] – 2026-11-29
+
+Korrekturrelease zu Alpha 87. Alpha 87 ließ sich unter Linux weder online noch offline von Alpha 86 aktualisieren und durchsuchte im Dienstbetrieb keine ZIP- und ISO-Archive. **Alpha 87 nicht installieren.** Prüfnachweis: `docs/validation-2026-11-29-alpha88.md`.
+
+- **Installation und Update:** Der ZIP/ISO-Parser lädt alle Module vor dem Rechtewechsel und funktioniert damit aus root-only-Releaseverzeichnissen. Ein Test, der als root fehlschlug, ist korrigiert. Das Update-Skript begrenzt `umask 077` auf seine eigenen Statusdateien.
+- **Parser im Dienst:** `User=root` wurde aus der Web-Unit entfernt. Zusammen mit der Härtung entzog es dem Dienst die Fähigkeit zum Benutzerwechsel. Der Dienst läuft weiterhin als root.
+- **Archivfehler:** Jedes Archiv hat eine eigene Fehlergrenze; stirbt der Parserprozess, geht nur das betroffene Archiv verloren. Nicht durchsuchte Archive werden in Dashboard, Fallprotokoll und PDF genannt. Kann die Software ein Archiv nicht durchsuchen, ist die Sichtung „unvollständig“. Dateinamen mit Backslash werden verarbeitet. Der Isolationsnachweis bleibt im Containerindex erhalten.
+- **Namen:** Dateinamen und Linkziele ohne gültiges UTF-8 brechen die Sichtung nicht mehr ab; sie erscheinen als `\xNN`, die Originalbytes stehen in `undecodable-names.json`. Symlink- und Sonderobjektnamen werden nach Stichwörtern durchsucht, getrennt von den Dateitreffern ausgewiesen und in Oberfläche und Berichten angezeigt.
+- **Fälle:** Alle Schreibweisen einer Fallnummer gelten als derselbe Fall. Ein Fall kann während seiner Sichtung nicht entfernt und während des Entfernens nicht gestartet werden.
+- **Sitzung und Sperre:** Die automatische Statusabfrage verlängert die Sitzung nicht mehr. Beim Sperren oder Ablauf wird die Seite leer neu geladen; offene Dialoge verschwinden, der Hintergrund ist nicht bedienbar, Aktionen werden nicht nachgeholt.
+- **Anmeldebremse:** keine globale Sperre mehr; Fehlversuche anderer Adressen sperren eine unbeteiligte Adresse und die lokale Konsole nicht aus.
+- **nginx:** Der Host-Header behält den Port; die Anmeldung funktioniert auch über andere Ports.
+- **CI:** zusätzlicher Testlauf als root aus einer root-only-Kopie und Prüfung des Rechtewechsels unter den Härtungsoptionen der Web-Unit.
+- **Weiterhin offen:** Teilinventar bei Zeitüberschreitung (400.000 Dateien: kein Ergebnis), Medien ohne Partitionstabelle, Gleichzeitigkeit von Power/Update und Scanstart, Lücke zwischen Geräteauswahl und Identitätsaufnahme, fremde Cookies, parallele Anmeldeversuche, HTTPS, Privilegientrennung, FAT-Zeitzonen, Pi-Abnahme.
+
 ## [0.2.0-alpha.87] – 2026-11-28
 
 Sicherheits- und Integritätsrelease auf Grundlage des unabhängigen Reviews zu Alpha 86. Einzelheiten: `docs/security-architecture.md`, Befundliste: `docs/AUDIT_ALPHA84_TODOS.md`.

@@ -165,7 +165,10 @@ Encrypted = -
         tmp_path, [{"path": "Ablage.7z", "extension": "7z"}], "001", LIMITS,
     )
 
-    assert calls[0][1:5] == ["l", "-slt", "-bd", "--"]
+    # Alpha 88: as root on Linux the command is prefixed with "unshare --net --".
+    start = calls[0].index("l")
+    assert calls[0][start:start + 4] == ["l", "-slt", "-bd", "--"]
+    assert calls[0][:start - 1] in ([], ["/usr/bin/unshare", "--net", "--"], ["/bin/unshare", "--net", "--"])
     assert catalog["containers"][0]["format"] == "7z"
     assert catalog["containers"][0]["entries"][0]["path"] == "Datei.txt"
 

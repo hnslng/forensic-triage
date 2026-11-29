@@ -52,7 +52,7 @@ def test_regular_file_inside_root_is_opened(layout):
 
 @pytest.mark.parametrize("relative", [
     "/etc/passwd", "../host/secret.zip", "ordner/../../host/secret.zip", "ordner//innen.zip",
-    "./ordner/innen.zip", "ordner/", "", "ordner\\innen.zip", "a\x00b", "x" * 300, "/".join(["a"] * 300),
+    "./ordner/innen.zip", "ordner/", "", "a\x00b", "x" * 300, "/".join(["a"] * 300),
 ])
 def test_invalid_path_components_are_refused(layout, relative):
     medium, _ = layout
@@ -224,7 +224,7 @@ def test_python_parsers_run_in_separate_limited_process(layout):
     medium, _ = layout
     catalog = index_containers(medium, [{"path": "ordner/innen.zip", "extension": "zip"}], "001", LIMITS)
     parser = catalog["security"]["python_parser"]
-    assert parser["started"] is True and parser["version"] == 1
+    assert parser["started"] is True and parser["version"] == 2
     assert "RLIMIT_FSIZE" in parser["limits"] and "RLIMIT_CORE" in parser["limits"]
     assert parser["privileges"] in {"unprivileged_caller", "dropped"}
 

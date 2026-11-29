@@ -16,6 +16,7 @@ from .commands import run_command
 from .container_inventory import (
     ContainerLimits,
     archive_encryption_summary,
+    archive_search_summary,
     empty_catalog,
     merge_catalogs,
     virtual_files,
@@ -31,7 +32,7 @@ from .filesystem import filesystem_type, parse_fls
 from .fast_inventory import InventoryCleanupError, partition_path_for_start, readonly_mount_inventory
 from .keywords import build_hits, load_profile
 from .partitions import parse_mmls
-from .reporting import write_files_csv, write_json
+from .reporting import sanitize, undecodable_names, write_files_csv, write_json
 from .statistics import summarize
 from .scan_quality import apply_scan_quality, partition_status
 from .validation import compare_expected
@@ -40,7 +41,8 @@ from .period import evaluate_file_period, period_snapshot, timestamp_coverage
 
 
 def _command(args: list[str]) -> str:
-    result = run_command(args, capture_output=True)
+    # Names that are not valid UTF-8 survive as surrogates and are escaped when written.
+    result = run_command(args, capture_output=True, errors="surrogateescape")
     return result.stdout
 
 
@@ -130,7 +132,7 @@ def _inventory_optical_medium(
     try:
         try:
             fsstat_output = _command(["fsstat", str(device)])
-            (raw_dir / "fsstat_OPT.txt").write_text(fsstat_output, encoding="utf-8")
+            (raw_dir / "fsstat_OPT.txt").write_text(fsstat_output, encoding="utf-8", errors="surrogateescape")
             partition["filesystem"] = filesystem_type(fsstat_output)
         except subprocess.TimeoutExpired:
             raise
@@ -141,7 +143,7 @@ def _inventory_optical_medium(
             partition["fsstat_error"] = str(exc)
         if mode == "tsk":
             fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", str(device)])
-            (raw_dir / "fls_OPT.txt").write_text(fls_output, encoding="utf-8")
+            (raw_dir / "fls_OPT.txt").write_text(fls_output, encoding="utf-8", errors="surrogateescape")
             files, directories = parse_fls(fls_output, "OPT")
             files, special = _split_objects(files, "OPT")
             if special:
@@ -249,7 +251,7 @@ def scan(
             mmls_output = _command(["mmls", str(device)])
             if binding is not None:
                 binding.verify("nach_partitionsanalyse")
-            (raw_dir / "mmls.txt").write_text(mmls_output, encoding="utf-8")
+            (raw_dir / "mmls.txt").write_text(mmls_output, encoding="utf-8", errors="surrogateescape")
             partitions = parse_mmls(mmls_output)
 
             all_files = []
@@ -266,11 +268,11 @@ def scan(
                 offset = str(partition["start_sector"])
                 try:
                     fsstat_output = _command(["fsstat", "-o", offset, str(device)])
-                    (raw_dir / f"fsstat_{slot}.txt").write_text(fsstat_output, encoding="utf-8")
+                    (raw_dir / f"fsstat_{slot}.txt").write_text(fsstat_output, encoding="utf-8", errors="surrogateescape")
                     partition["filesystem"] = filesystem_type(fsstat_output)
                     if mode == "tsk":
                         fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", "-o", offset, str(device)])
-                        (raw_dir / f"fls_{slot}.txt").write_text(fls_output, encoding="utf-8")
+                        (raw_dir / f"fls_{slot}.txt").write_text(fls_output, encoding="utf-8", errors="surrogateescape")
                         files, directories = parse_fls(fls_output, slot)
                         files, special = _split_objects(files, slot)
                         filesystem_objects.extend(special)
@@ -356,7 +358,12 @@ def scan(
         profile = (load_profile(profile_path) if keywords is None or not profile_sources
                    else {**profile_sources[0], "keywords": keywords})
         selected_keywords = profile["keywords"] if keywords is None else keywords
-        hits = build_hits([*all_files, *virtual_files(container_catalog)], selected_keywords)
+        undecodable = undecodable_names([*all_files, *all_directories, *filesystem_objects])
+        searchable = sanitize([*all_files, *virtual_files(container_catalog)])
+        hits = build_hits(searchable, selected_keywords)
+        # Symlinks and special objects are not files, but their names are evidence too.
+        object_hits = build_hits(sanitize(filesystem_objects), selected_keywords)
+        hits["filesystem_objects"] = object_hits
         sources = profile_sources or [{
             "id": str(profile.get("id", profile_path.stem)),
             "name": str(profile.get("name", profile_path.stem.upper())),
@@ -375,6 +382,7 @@ def scan(
         summary.update(scan_quality_version=1, scan_inventory_present=True,
                        scan_cleanup_failed=any(p.get("cleanup_failed") for p in partitions),
                        scan_interrupted=any(p.get("interrupted") for p in partitions))
+        summary["archive_search"] = archive_search_summary(container_catalog)
         apply_scan_quality(summary, partitions)
         period_files = [item for item in all_files if item.get("in_period") is True]
         if case_period:
@@ -422,7 +430,17 @@ def scan(
             "symlink_count": object_counts.get("symlink", 0),
             "special_object_count": sum(object_counts.values()) - object_counts.get("symlink", 0),
             "identity_strength": (strength or {}).get("level") if expected_identity is not None else "not_checked",
+            "object_name_matches": object_hits["total_matches"],
+            "object_name_hits": [{"keyword": keyword, "path": path}
+                                 for keyword, found in object_hits["by_keyword"].items() for path in found["paths"]][:50],
+            "undecodable_name_count": len(undecodable),
         })
+        summary["scan_object_notice"] = (
+            f"{summary['symlink_count']} Symlinks und {summary['special_object_count']} Sonderobjekte erfasst (nicht verfolgt, "
+            f"nicht als Dateien gezählt); {object_hits['total_matches']} Stichworttreffer in deren Namen."
+            if filesystem_objects else "")
+        if undecodable:
+            write_json(result_dir / "undecodable-names.json", undecodable)
         if binding is not None:
             binding.verify("abschluss", full=True)
             _check_host_mounts(binding, "abschluss")

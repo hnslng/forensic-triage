@@ -1301,6 +1301,7 @@ class CaseStore:
             if row.get("attempt_only"):
                 report_lines.extend([NO_INVENTORY, row.get("scan_quality_message", ""), ""])
                 continue
+            report_lines.extend(notice for notice in (row.get("scan_archive_notice"), row.get("scan_object_notice")) if notice)
             if quality.get("scan_status") != "complete" and not is_phone:
                 report_lines.append("Sichtung unvollständig oder fehlgeschlagen. 0 Dateien belegt keinen leeren Datenträger.")
                 report_lines.append(INCOMPLETE_NOTICE)

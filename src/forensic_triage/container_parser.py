@@ -24,9 +24,9 @@ import json
 import os
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
-PARSER_ISOLATION_VERSION = 1
+PARSER_ISOLATION_VERSION = 2
 
 
 def _apply_limits(seconds: float, memory_mb: int, max_fd: int) -> list[str]:
@@ -84,41 +84,62 @@ def _drop_privileges(user: str) -> dict[str, Any]:
     return {"privileges": "dropped", "uid": entry.pw_uid, "user": user}
 
 
-def run(request: dict[str, Any]) -> dict[str, Any]:
+def load_parsers() -> None:
+    """Import everything parsing needs *before* privileges are dropped.
+
+    Release directories can be readable by root only (the updater works with
+    ``umask 077``; offline releases are 0700). After the switch to the parser
+    user no further module of this installation can be loaded.
+    """
+    import codecs
+    import zipfile  # noqa: F401
+
+    import pycdlib  # noqa: F401
+
+    from . import container_inventory  # noqa: F401
+
+    for encoding in ("cp437", "utf-8", "utf-16", "utf-16-be", "latin-1", "ascii"):
+        codecs.lookup(encoding)
+
+
+def run(request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> None:
+    """Index each descriptor and report it immediately; one bad archive never hides others."""
     from .container_inventory import ContainerLimits, index_opened_python_container
 
     started = time.monotonic()
-    seconds = float(request["seconds"])
-    deadline = started + seconds
+    deadline = started + float(request["seconds"])
     limits = ContainerLimits(**request["limits"])
     total = int(request.get("total_entries", 0))
-    results: list[dict[str, Any]] = []
     truncated = False
     for item in request["items"]:
         if truncated or time.monotonic() >= deadline or total >= limits.max_total_entries:
-            results.append({"index": item["index"], "skipped": True})
+            emit({"index": item["index"], "skipped": True})
             truncated = True
             continue
-        fd = int(item["fd"])
-        indexed = index_opened_python_container(fd, str(item["format"]), limits, deadline, total)
+        indexed = index_opened_python_container(int(item["fd"]), str(item["format"]), limits, deadline, total)
         total += len(indexed.get("entries", []))
-        truncated = bool(indexed.get("truncated"))
-        results.append({"index": item["index"], **indexed})
-    return {"ok": True, "results": results}
+        truncated = bool(indexed.get("truncated")) and indexed.get("status") == "limit_reached"
+        emit({"index": item["index"], **indexed})
+
+
+def _emit(message: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(message, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
 
 
 def main() -> None:
+    """Protocol (one JSON object per line): isolation, one line per archive, ``done``."""
     try:
         request = json.loads(sys.stdin.read(1024 * 1024))
         fds = [int(item["fd"]) for item in request.get("items", [])]
+        load_parsers()
         applied = _apply_limits(float(request["seconds"]), int(request.get("memory_mb", 512)), max(fds or [0]))
         privileges = _drop_privileges(str(request.get("user") or "nobody"))
-        response = run(request)
-        response["isolation"] = {"version": PARSER_ISOLATION_VERSION, "limits": applied, **privileges}
+        _emit({"isolation": {"version": PARSER_ISOLATION_VERSION, "limits": applied, **privileges}})
+        run(request, _emit)
+        _emit({"done": True})
     except Exception as exc:  # report, never crash silently
-        response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
-    sys.stdout.write(json.dumps(response, ensure_ascii=False))
-    sys.stdout.flush()
+        _emit({"fatal": f"{type(exc).__name__}: {exc}"[:300]})
 
 
 if __name__ == "__main__":

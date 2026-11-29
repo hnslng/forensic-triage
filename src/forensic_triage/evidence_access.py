@@ -80,7 +80,8 @@ def validate_relative_path(value: object) -> tuple[str, ...]:
     """Split an inventory path into safe components or raise ``INVALID_PATH``."""
     if not isinstance(value, str) or not value:
         raise EvidenceAccessError(INVALID_PATH, str(value))
-    if "\x00" in value or "\\" in value or value.startswith("/"):
+    # A backslash is an ordinary filename character on Linux (ext4); only "/" separates.
+    if "\x00" in value or value.startswith("/"):
         raise EvidenceAccessError(INVALID_PATH, value)
     try:
         encoded = os.fsencode(value)

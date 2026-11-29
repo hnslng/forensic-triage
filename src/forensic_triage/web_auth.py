@@ -207,8 +207,17 @@ class SessionStore:
                               self.absolute_seconds - (now - session.created))))
 
 
+LOCAL_CLIENTS = {"127.0.0.1", "::1"}
+
+
 class LoginThrottle:
-    """Per-client exponential delay plus a global ceiling on failed unlocks."""
+    """Per-client exponential delay; many failures overall tighten it further.
+
+    There is deliberately no global block: other network participants must not be
+    able to lock out the operator. While the global limit is exceeded, a client
+    that has already failed has to wait, a client without failures still gets one
+    attempt, and the local console is never affected by other clients.
+    """
 
     def __init__(self, free_attempts: int = 3, base_delay: float = 5.0, max_delay: float = 900.0,
                  global_window: float = 600.0, global_limit: int = 30, clock=time.monotonic) -> None:
@@ -226,10 +235,11 @@ class LoginThrottle:
         now = self.clock()
         with self._lock:
             self._global = [item for item in self._global if now - item < self.global_window]
-            if len(self._global) >= self.global_limit:
-                return max(1, int(self.global_window - (now - self._global[0])))
             failures, blocked_until = self._clients.get(client, (0, 0.0))
-            return max(0, int(blocked_until - now + 0.999))
+            wait = max(0, int(blocked_until - now + 0.999))
+            if failures and client not in LOCAL_CLIENTS and len(self._global) >= self.global_limit:
+                wait = max(wait, int(self.global_window - (now - self._global[0])), 1)
+            return wait
 
     def failure(self, client: str) -> int:
         now = self.clock()

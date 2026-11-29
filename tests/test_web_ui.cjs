@@ -2701,6 +2701,8 @@ test('locked interface sends no data request before unlock and then resumes', as
 test('expired session locks the interface with an understandable message', async t => {
   let expire = false;
   const { page } = await setup(t, async url => {
+    // Alpha 88: the locked page is reloaded; the server then reports no session.
+    if (url.pathname === '/api/auth/status' && expire) return { json: { configured: true, authenticated: false, state: 'expired' } };
     if (url.pathname === '/api/status' && expire) return { status: 401, json: { error: 'Sitzung abgelaufen. Bitte erneut entsperren.', auth_required: true, auth_state: 'expired' } };
     return null;
   });
@@ -2741,4 +2743,73 @@ test('unlock panel fits 1512, 1280, 1000 and 800 pixels', async t => {
     const overflow = await page.locator('.unlock-panel').evaluate(node => node.scrollWidth > node.clientWidth + 1);
     assert.equal(overflow, false);
   }
+});
+
+// Alpha 88: locking removes case data, closes dialogs and never replays actions.
+function sensitiveSetup(t) {
+  const state = { locked: false };
+  return setup(t, async url => {
+    if (url.pathname === '/api/auth/status') return { json: state.locked
+      ? { configured: true, authenticated: false, state: 'missing' }
+      : { configured: true, authenticated: true, state: 'ok', csrf_token: 'ui-test-csrf' } };
+    if (url.pathname === '/api/auth/logout') { state.locked = true; return { json: { authenticated: false } }; }
+    if (url.pathname === '/api/status') return state.locked
+      ? { status: 401, json: { auth_required: true, auth_state: 'expired', error: 'x' } }
+      : { json: { devices: [], cases: [], active_case: { case_number: 'GEHEIM-4711', operator: 'XY' }, update: {} } };
+    if (url.pathname === '/api/cases/GEHEIM-4711') return { json: { case: { case_number: 'GEHEIM-4711' }, media: [] } };
+    return null;
+  }).then(result => ({ ...result, state }));
+}
+
+test('manual lock leaves no case data in the page and keeps the background inert', async t => {
+  const { page } = await sensitiveSetup(t);
+  await page.waitForFunction(() => document.querySelector('main').textContent.includes('GEHEIM-4711'));
+  await Promise.all([page.waitForEvent('load'), page.locator('#lockSession').click()]);
+  await page.waitForFunction(() => !document.getElementById('unlockOverlay').hidden && document.getElementById('unlockMessage').textContent.includes('gesperrt'));
+  assert.equal(await page.evaluate(() => document.body.textContent.includes('GEHEIM-4711')), false);
+  assert.equal(await page.evaluate(() => document.querySelector('main').inert), true);
+  await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement === document.body || Boolean(document.activeElement.closest('#unlockOverlay'))), true);
+});
+
+test('session expiry with an open dialog leaves the unlock field usable', async t => {
+  const { page, state } = await sensitiveSetup(t);
+  await page.evaluate(() => document.getElementById('powerModal').showModal());
+  state.locked = true;
+  await Promise.all([page.waitForEvent('load'), page.evaluate(() => { refresh(false); })]);
+  await page.waitForFunction(() => !document.getElementById('unlockOverlay').hidden);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('dialog[open]').length), 0);
+  await page.locator('#unlockPassphrase').click({ timeout: 3000 });
+  await page.keyboard.type('abc');
+  assert.equal(await page.locator('#unlockPassphrase').inputValue(), 'abc');
+});
+
+test('actions requested while locked are dropped and activity is marked', async t => {
+  const seen = [];
+  const { page, requests } = await setup(t, async (url, request) => {
+    if (url.pathname === '/api/devices/refresh') { seen.push(request.headers()); return { json: { devices: [] } }; }
+    return null;
+  });
+  await page.mouse.move(10, 10);
+  await page.evaluate(() => fetch('/api/devices/refresh', { method: 'POST' }));
+  assert.equal(seen[0]['x-triage-activity'], '1');
+  await page.evaluate(() => { lastOperatorInput = 0; });
+  await page.evaluate(() => fetch('/api/devices/refresh', { method: 'POST' }));
+  assert.equal(seen[1]['x-triage-activity'], undefined);
+  const status = await page.evaluate(async () => { authState.unlocked = false; return (await fetch('/api/devices/refresh', { method: 'POST' })).status; });
+  assert.equal(status, 401);
+  assert.equal(requests.filter(item => item.path === '/api/devices/refresh').length, 2);
+});
+
+test('archive and symlink coverage is shown next to the results', async t => {
+  const { page } = await setup(t);
+  await page.evaluate(() => renderScanCoverage({ scan_archive_notice: 'Archivsuche unvollständig: 1 Archive nicht oder nur teilweise durchsucht, davon 1 wegen eines Softwarefehlers.',
+    archive_search: { examples: [{ path: 'a<b>.zip', status: 'parser_failed' }] }, scan_object_notice: '1 Symlinks', object_name_matches: 1,
+    object_name_hits: [{ keyword: 'bitcoin', path: 'Links/Bitcoin-Link' }] }));
+  assert.equal(await page.evaluate(() => document.getElementById('scanArchiveNotice').hidden), false);
+  const text = await page.evaluate(() => document.getElementById('scanCoverageExamples').textContent);
+  assert.match(text, /PARSER FEHLGESCHLAGEN · a<b>\.zip/);
+  assert.match(text, /Links\/Bitcoin-Link/);
+  await page.evaluate(() => renderScanCoverage({}));
+  assert.equal(await page.evaluate(() => document.getElementById('scanArchiveNotice').hidden && document.getElementById('scanCoverageDetails').hidden), true);
 });

@@ -1,6 +1,14 @@
 # Roadmap und nächste Schritte
 
-Dokumentationsstand: 28. November 2026 · Anwendung: `v0.2.0-alpha.87`.
+Dokumentationsstand: 29. November 2026 · Anwendung: `v0.2.0-alpha.88`.
+
+## Nach Alpha 88
+
+1. **Pi-Abnahme von Alpha 88** (Update von Alpha 86, Passphrase, Dienstscan mit Archiven, Gerätezugriff unter der Härtung, Stickwechsel).
+2. Gleichzeitigkeit (Power/Update/Scan/Auswurf) in einem Zustandsmodul; Identität aus einem Snapshot; Cookie- und Anmeldehärtung.
+3. Privilegientrennung und Parser-Sandbox einschließlich 7-Zip.
+4. SQLite-Inventar mit Teilspeicherung (400.000 Dateien liefern heute kein Ergebnis) und HTTPS.
+5. Zeitstempel und Stichwortqualität, danach die Vorschau.
 
 ## Nach Alpha 87 (Sicherheit und Integrität)
 

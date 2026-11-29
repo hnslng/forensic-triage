@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .casefiles import CaseStore
+from .casefiles import CaseStore, safe_component
 from .commands import run_command
 from .crypto_rules import bundled_rules as bundled_crypto_rules, load_rules as load_crypto_rules, save_rules as save_crypto_rules, seed_rules as seed_crypto_rules
 from . import diagnostics as diag
@@ -53,6 +53,7 @@ ACTIVE_SCAN_CASES: dict[str, str] = {}
 DELETING_CASES: set[str] = set()
 QUARANTINED_DEVICES: set[str] = set()
 CASE_SESSION_LOCK = threading.Lock()
+CASE_STATE_LOCK = threading.Lock()
 ACTIVE_CASE_SESSION: dict[str, str] | None = None
 DEVICE_DISCOVERY_LOCK = threading.Lock()
 MEDIA_IDENTITY_LOCK = threading.Lock()
@@ -491,12 +492,18 @@ def active_device_paths() -> list[str]:
         return sorted(ACTIVE_DEVICES)
 
 
+def case_key(case_number: str) -> str:
+    """The identity under which a case is stored; "FALL." and "FALL" are the same folder."""
+    return safe_component(case_number).casefold() if case_number else ""
+
+
 def claim_device(path: str, case_number: str = "") -> bool:
+    key = case_key(case_number)
     with ACTIVE_DEVICES_LOCK:
-        if path in ACTIVE_DEVICES or (case_number and case_number.casefold() in DELETING_CASES):
+        if path in ACTIVE_DEVICES or (key and key in DELETING_CASES):
             return False
         ACTIVE_DEVICES.add(path)
-        ACTIVE_SCAN_CASES[path] = case_number.casefold()
+        ACTIVE_SCAN_CASES[path] = key
         return True
 
 
@@ -508,7 +515,7 @@ def release_device(path: str) -> None:
 
 def begin_case_deletion(case_number: str) -> str:
     """Reserve a case for deletion; refuse while one of its scans runs. Returns '' or an error."""
-    key = case_number.casefold()
+    key = case_key(case_number)
     with ACTIVE_DEVICES_LOCK:
         if key in ACTIVE_SCAN_CASES.values():
             return "Aktion während laufender Sichtung nicht zulässig."
@@ -520,7 +527,12 @@ def begin_case_deletion(case_number: str) -> str:
 
 def end_case_deletion(case_number: str) -> None:
     with ACTIVE_DEVICES_LOCK:
-        DELETING_CASES.discard(case_number.casefold())
+        DELETING_CASES.discard(case_key(case_number))
+
+
+def case_deletion_running(case_number: str) -> bool:
+    with ACTIVE_DEVICES_LOCK:
+        return case_key(case_number) in DELETING_CASES
 
 
 def quarantine_device(path: str) -> None:
@@ -874,7 +886,9 @@ class TriageHandler(BaseHTTPRequestHandler):
                 return self._deny(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, str(exc))
             return True
         token = self._cookie_token()
-        session, state = self.server.sessions.get(token)
+        # Only requests made while a person is operating the dashboard extend the
+        # session; the automatic status polling must not keep it open forever.
+        session, state = self.server.sessions.get(token, touch=self.headers.get("X-Triage-Activity") == "1")
         if session is None:
             message = ("Sitzung abgelaufen. Bitte erneut entsperren." if state == "expired"
                        else "TRIAGE//BOX ist gesperrt. Bitte entsperren.")
@@ -1298,8 +1312,12 @@ class TriageHandler(BaseHTTPRequestHandler):
             return
         try:
             validate_period_submission(date_from, date_to, payload.get("date_warning_acknowledged") is True)
-            result = self.server.case_store.start_case(case_number, operator, date_from, date_to)
-            set_active_case_session(result["case"]["case_number"], operator)
+            with CASE_STATE_LOCK:  # start and removal of a case never interleave
+                if case_deletion_running(case_number):
+                    self._json(HTTPStatus.CONFLICT, {"error": "Dieser Fall wird gerade entfernt."})
+                    return
+                result = self.server.case_store.start_case(case_number, operator, date_from, date_to)
+                set_active_case_session(result["case"]["case_number"], operator)
             self._json(HTTPStatus.OK, result)
         except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1511,11 +1529,12 @@ class TriageHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Fallakte nicht gefunden."})
                 return
             canonical = str(detail["case"]["case_number"])
-            active = active_case_session()
-            if active and str(active.get("case_number", "")).casefold() == canonical.casefold():
-                self._json(HTTPStatus.CONFLICT, {"error": "Aktiver Fall kann nicht entfernt werden. Fall zuerst beenden."})
-                return
-            refusal = begin_case_deletion(canonical)
+            with CASE_STATE_LOCK:
+                active = active_case_session()
+                if active and case_key(str(active.get("case_number", ""))) == case_key(canonical):
+                    self._json(HTTPStatus.CONFLICT, {"error": "Aktiver Fall kann nicht entfernt werden. Fall zuerst beenden."})
+                    return
+                refusal = begin_case_deletion(canonical)
             if refusal:
                 self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
@@ -1661,6 +1680,7 @@ class TriageHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.CONFLICT, {"error": "Fall muss zuerst gestartet werden."})
             return
         current_case = case_detail["case"]
+        case_number = str(current_case["case_number"])  # never the caller's spelling
         case_period = {"date_from": current_case.get("date_from"), "date_to": current_case.get("date_to"),
                        "timezone": current_case.get("period_timezone"),
                        "timezone_source": current_case.get("period_timezone_source"),

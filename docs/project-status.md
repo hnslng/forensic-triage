@@ -2,7 +2,9 @@
 
 Stand: **22. Oktober 2026 · v0.2.0-alpha.84**, Release-Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`.
 
-**Aktueller Entwicklungsstand: 28.11.2026, v0.2.0-alpha.87.** Sicherheits- und Integritätsrelease nach dem unabhängigen Review zu Alpha 86: Web-Entsperrung mit zentraler Zugriffsprüfung (Sitzung, CSRF, Content-Type), serverseitig gesperrte gefährliche Aktionen, deskriptorbasierter Dateizugriff ohne Symlink-Verfolgung, getrennt erfasste Symlinks und Sonderobjekte, isolierter ZIP/ISO-Parser und durchgehend gebundene Medienidentität. Siehe [Sicherheitsarchitektur](security-architecture.md) und [Prüfnachweis Alpha 87](validation-2026-11-28-alpha87.md). Keine Installation oder Hardwareprüfung am Pi. Nach einem Update muss die Web-Passphrase am Gerät gesetzt werden.
+**Aktueller Entwicklungsstand: 29.11.2026, v0.2.0-alpha.88.** Korrekturrelease zu Alpha 87, in einer Linux-VM (Debian 13, amd64) mit virtuellen USB-Sticks abgenommen: Online- und Offline-Update von Alpha 86, frische Installation, Dienstscans. [Prüfnachweis](validation-2026-11-29-alpha88.md). Keine Pi-Installation oder Hardwareprüfung.
+
+**Historisch (Alpha 87 nicht installieren): 28.11.2026, v0.2.0-alpha.87.** Sicherheits- und Integritätsrelease nach dem unabhängigen Review zu Alpha 86: Web-Entsperrung mit zentraler Zugriffsprüfung (Sitzung, CSRF, Content-Type), serverseitig gesperrte gefährliche Aktionen, deskriptorbasierter Dateizugriff ohne Symlink-Verfolgung, getrennt erfasste Symlinks und Sonderobjekte, isolierter ZIP/ISO-Parser und durchgehend gebundene Medienidentität. Siehe [Sicherheitsarchitektur](security-architecture.md) und [Prüfnachweis Alpha 87](validation-2026-11-28-alpha87.md). Keine Installation oder Hardwareprüfung am Pi. Nach einem Update muss die Web-Passphrase am Gerät gesetzt werden.
 
 **Historischer Entwicklungsstand: 01.11.2026, v0.2.0-alpha.86.** Phase 2 ergänzt [versionierte Metadatenauswertungen](metadata-evaluations.md), Zeitraum-/B/M/C/A-Transparenz und kombinierbare Explorerfilter. [Prüfnachweis Alpha 86](validation-2026-11-01-alpha86.md). Keine Alpha-86-Installation oder Hardwareprüfung am Pi durchgeführt.
 

@@ -4,7 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+# The service runs as root (the systemd default). Do NOT add "User=root": combined
+# with the sandboxing below, systemd then drops CAP_SETUID from the effective set
+# and the archive parser can no longer switch to its unprivileged user.
 WorkingDirectory=@RUNTIME_ROOT@
 EnvironmentFile=-/etc/forensic-triage/triage.env
 ExecStart=@RUNTIME_ROOT@/.venv/bin/forensic-triage-web --web-root=@RUNTIME_ROOT@/web

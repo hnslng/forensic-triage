@@ -1,5 +1,7 @@
 # Sicherheitsarchitektur ab Alpha 87
 
+> **Korrekturen mit Alpha 88 (29.11.2026).** Mehrere Aussagen zu Alpha 87 trafen nicht zu: Der ZIP/ISO-Parser war nach Updates und im Dienstbetrieb funktionslos, die Leerlaufsperre griff bei offener Oberfläche nicht, und die Löschsperre war über abweichende Schreibweisen umgehbar. Der Text unten beschreibt den Stand Alpha 88. `norecovery` für XFS ist praktisch unerreichbar, weil The Sleuth Kit XFS nicht erkennt und die Partition vorher übersprungen wird.
+
 Stand: 28.11.2026 · `v0.2.0-alpha.87`. Dieses Dokument beschreibt die softwareseitig umgesetzten Schutzgrenzen und ihre Grenzen. Alle Aussagen wurden lokal unter macOS mit synthetischen Daten automatisiert geprüft. **Eine Prüfung auf dem Raspberry Pi steht aus** (Kernel, nginx, systemd, echte Medien).
 
 Legende: **nachgewiesen** = durch einen automatisierten Test belegt · **theoretisch** = Schutzwirkung aus dem Design abgeleitet, nicht praktisch angegriffen · **offen** = nicht umgesetzt.
@@ -27,13 +29,15 @@ Modul `src/forensic_triage/evidence_access.py`, Klasse `EvidenceRoot`, Zugriffss
 | Symlink auf Verzeichnis | als Verzeichnis `d/d` | `filesystem-objects.json`, `l/l` |
 | FIFO/Socket/Gerät | als reguläre Datei | `filesystem-objects.json` mit Typ |
 
-**Dateizählung und Datenvolumen** (`file_count`, `total_file_bytes`, Kategorien, Stichworttreffer) umfassen ab Alpha 87 nur reguläre Dateien. Symlinks und Sonderobjekte erscheinen gezählt in `summary.json` (`symlink_count`, `special_object_count`, `filesystem_object_counts`) und einzeln in `filesystem-objects.json`. Ihre Namen werden derzeit **nicht** in die Stichwortsuche einbezogen. Das ist eine dokumentierte Einschränkung. Im TSK-Modus gilt dieselbe Trennung (`scanner._split_objects`). Die CSV-Spalten von `files.csv` bleiben unverändert.
+**Dateizählung und Datenvolumen** (`file_count`, `total_file_bytes`, Kategorien, Stichworttreffer) umfassen ab Alpha 87 nur reguläre Dateien. Symlinks und Sonderobjekte erscheinen gezählt in `summary.json` (`symlink_count`, `special_object_count`, `filesystem_object_counts`) und einzeln in `filesystem-objects.json`. Ihre Namen werden seit Alpha 88 nach Stichwörtern durchsucht und getrennt von den Dateitreffern ausgewiesen (`object_name_matches`, `hits.json → filesystem_objects`). Der Explorer listet sie nicht. Im TSK-Modus gilt dieselbe Trennung (`scanner._split_objects`). Die CSV-Spalten von `files.csv` bleiben unverändert.
 
 ### Historische Containerergebnisse
 
 Sichtungen bis Alpha 86 tragen kein Feld `scanner_security_version`; ab Alpha 87 steht dort `2`, in `container-index.json` zusätzlich der Block `security`. Historische Containerindizes werden weder korrigiert noch überschrieben. Bei ihnen ist **nicht ausgeschlossen**, dass ein Containereintrag über einen Symlink von außerhalb des Mediums stammt. Ob das in einem konkreten Fall geschehen ist, lässt sich aus den gespeicherten Daten nicht belegen, und es wird auch nicht behauptet. Wer dazu Gewissheit braucht, muss erneut sichten.
 
 ## 2. Containerparser-Isolation
+
+Seit Alpha 88: Alle Module werden vor dem Rechtewechsel geladen; Ergebnisse werden je Archiv gemeldet; ein abgebrochener Prozess wird für die übrigen Archive neu gestartet. Die Web-Unit darf kein `User=` und keine `CapabilityBoundingSet=` setzen, die `CAP_SETUID` entzieht (systemd 257: `User=root` plus Sandbox-Optionen genügt dafür). Nicht oder nur teilweise durchsuchte Archive stehen in `summary.json → archive_search`; Softwarefehler setzen die Sichtung auf „unvollständig“, Eigenschaften des Beweismittels (defekt, Namen verschlüsselt, Limit) erzeugen einen Hinweis.
 
 - ZIP und ISO laufen in einem eigenen Prozess (`container_parser.py`, Isolationsversion 1). Dieser Prozess erhält nur bereits geprüfte Deskriptoren (`pass_fds`), keine Pfade. Vor dem Parsen gelten:
   - `RLIMIT_CORE=0` und `RLIMIT_FSIZE=0`: Der Prozess kann keine Dateien schreiben.
@@ -80,8 +84,8 @@ Zentrale Prüfung `TriageHandler._guard()` vor jeder Route (`do_GET`, `do_POST`,
 - Eine lokale Passphrase für Einzelbedienung. Sie wird am Gerät mit `sudo forensic-triage-web-passphrase` gesetzt (nur interaktiv).
 - Gespeichert wird nur ein scrypt-Hash (`hashlib.scrypt`, N=2¹⁴, r=8, p=1, 16-Byte-Salt) in `/etc/forensic-triage/web-auth.json` mit Modus 0600. Ist die Datei für Gruppe oder Welt beschreibbar, wird ihr nicht vertraut.
 - Es gibt kein Standardpasswort. Ohne Passphrase bleibt die API gesperrt (fail closed).
-- Sitzungen: 256-Bit-Zufallstoken im Cookie `triage_session` (`HttpOnly; SameSite=Strict; Path=/`). Serverseitig werden nur SHA-256 des Tokens, ein CSRF-Token und die Ablaufzeiten gehalten. Ablauf nach 30 Minuten Inaktivität oder spätestens nach 12 Stunden. Abmelden über das Schloss-Symbol. Ein Dienstneustart meldet alle Sitzungen ab.
-- Brute-Force-Bremse: nach 3 Fehlversuchen pro Client eine exponentielle Sperre (5 s bis 15 min), global höchstens 30 Fehlversuche je 10 Minuten. Zusätzlich drosselt nginx `limit_req` die Login-Route mit 6/min, Burst 5.
+- Sitzungen: 256-Bit-Zufallstoken im Cookie `triage_session` (`HttpOnly; SameSite=Strict; Path=/`). Serverseitig werden nur SHA-256 des Tokens, ein CSRF-Token und die Ablaufzeiten gehalten. Ablauf nach 30 Minuten ohne Bedienung (nur Anfragen mit `X-Triage-Activity: 1`, gesetzt nach Maus- oder Tastatureingaben der letzten 60 Sekunden, verlängern die Sitzung) oder spätestens nach 12 Stunden. Abmelden über das Schloss-Symbol. Ein Dienstneustart meldet alle Sitzungen ab.
+- Brute-Force-Bremse: nach 3 Fehlversuchen pro Adresse eine exponentielle Sperre (5 s bis 15 min). Bei mehr als 30 Fehlversuchen in 10 Minuten warten zusätzlich alle Adressen mit eigenen Fehlversuchen; Adressen ohne Fehlversuch und die lokale Konsole werden nicht gesperrt. nginx drosselt die Login-Route mit 6/min, Burst 5. Parallele Versuche werden nicht exakt gezählt (offen).
 - Die Passphrase und Sitzungstoken erscheinen in keinem Log. Fehlversuche werden mit Client-Adresse protokolliert.
 
 ### API-Inventar Alpha 87

@@ -21,6 +21,11 @@ jobs:
         run: python -m pip install ".[test]"
       - name: Run automated tests
         run: python -m pytest
+      - name: Run automated tests as root from a root-only copy (like the updater)
+        run: |
+          sudo env SOURCE="$GITHUB_WORKSPACE" bash -c 'set -e; umask 077; cp -r "$SOURCE" /root/tbx-ci; cd /root/tbx-ci
+            python3 -m venv .venv; .venv/bin/pip install -q -e ".[test]"; chmod 700 /root/tbx-ci
+            .venv/bin/python -m pytest -p no:cacheprovider'
       - name: Validate nginx and systemd deployment templates
         run: |
           sudo apt-get update -qq
@@ -32,6 +37,13 @@ jobs:
           sed "s|@RUNTIME_ROOT@|/opt/triagebox|g" deploy/forensic-triage-web.service.in > /tmp/forensic-triage-web.service
           systemd-analyze verify /tmp/forensic-triage-web.service 2>&1 | tee /tmp/systemd-verify.txt || true
           ! grep -Ei "unknown (key|lvalue)|failed to parse|invalid" /tmp/systemd-verify.txt
+      - name: Parser privilege drop works under the real service sandbox
+        run: |
+          properties=()
+          while IFS= read -r line; do properties+=(-p "$line"); done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' deploy/forensic-triage-web.service.in \
+            | grep -E '^(User|NoNewPrivileges|Private|Protect|Restrict|LockPersonality|SystemCall|UMask|Capability)')
+          sudo systemd-run --wait --pipe --quiet "${properties[@]}" /usr/bin/python3 -c \
+            'import os; os.setgroups([]); os.setresgid(65534, 65534, 65534); os.setresuid(65534, 65534, 65534); print("privilege drop ok")'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"

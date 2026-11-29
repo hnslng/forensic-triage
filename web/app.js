@@ -9,6 +9,26 @@ const nativeFetch = window.fetch.bind(window);
 const authState = { unlocked: false, csrf: "" };
 let authWaiters = [];
 const lockedGets = new Map();
+// Only real operation of the dashboard keeps a session alive; polling alone does not.
+const ACTIVITY_WINDOW_MS = 60000;
+const LOCK_NOTICE_KEY = "triagebox-lock-notice";
+let lastOperatorInput = Date.now();
+["pointerdown", "keydown", "wheel", "touchstart", "pointermove"].forEach((type) =>
+  window.addEventListener(type, () => { lastOperatorInput = Date.now(); }, { capture: true, passive: true }));
+function operatorIsActive() { return Date.now() - lastOperatorInput < ACTIVITY_WINDOW_MS; }
+function lockNotice() {
+  try { return JSON.parse(window.sessionStorage.getItem(LOCK_NOTICE_KEY) || "null"); } catch (_) { return null; }
+}
+function setLockNotice(value) {
+  try {
+    if (value) window.sessionStorage.setItem(LOCK_NOTICE_KEY, JSON.stringify(value));
+    else window.sessionStorage.removeItem(LOCK_NOTICE_KEY);
+  } catch (_) { /* private mode: the lock screen still works without the notice */ }
+}
+function setBackgroundInert(locked) {
+  const shell = document.querySelector("main.shell");
+  if (shell) shell.inert = locked;
+}
 function apiPathOf(input) {
   try {
     const url = new URL(typeof input === "string" ? input : input.url, window.location.href);
@@ -21,6 +41,8 @@ function waitForUnlock() {
 function showUnlock(message = "", isError = false) {
   const overlay = $("unlockOverlay");
   if (!overlay) return;
+  document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
+  setBackgroundInert(true);
   overlay.hidden = false;
   $("unlockMessage").textContent = message;
   $("unlockMessage").classList.toggle("error", isError);
@@ -33,14 +55,21 @@ function markUnlocked(csrf) {
   if (typeof evaluationContext !== "undefined" && evaluationContext) evaluationContext.csrf_token = authState.csrf;
   const overlay = $("unlockOverlay");
   if (overlay) overlay.hidden = true;
+  setBackgroundInert(false);
+  setLockNotice(null);
   const waiters = authWaiters;
   authWaiters = [];
   waiters.forEach((resolve) => resolve());
 }
-function markLocked(message = "", isError = false) {
+function markLocked(message = "", isError = false, manual = false) {
+  const hadData = authState.unlocked;
   authState.unlocked = false;
   authState.csrf = "";
-  showUnlock(message, isError);
+  if (!hadData) { showUnlock(message, isError); return; }
+  // Case data must not stay in the page behind the lock screen: reload it empty.
+  setLockNotice({ message, isError, manual });
+  document.documentElement.style.visibility = "hidden";
+  window.location.reload();
 }
 async function guardedFetch(input, init = {}) {
   const path = apiPathOf(input);
@@ -54,9 +83,12 @@ async function guardedFetch(input, init = {}) {
       }
       return lockedGets.get(key).then((response) => response.clone());
     }
-    await waitForUnlock();
+    // An action requested while locked is dropped, never executed later.
+    return new Response(JSON.stringify({ error: "TRIAGE//BOX ist gesperrt. Aktion nicht ausgeführt.", auth_required: true }),
+      { status: 401, headers: { "Content-Type": "application/json" } });
   }
   const headers = new Headers(init.headers || {});
+  if (operatorIsActive()) headers.set("X-Triage-Activity", "1");
   let options = { ...init, headers, credentials: "same-origin" };
   if (method !== "GET" && method !== "HEAD") {
     if (!headers.has("X-Triage-CSRF")) headers.set("X-Triage-CSRF", authState.csrf);
@@ -78,8 +110,11 @@ async function initAuth() {
   try {
     const response = await nativeFetch("/api/auth/status", { cache: "no-store", credentials: "same-origin" });
     const data = await response.json();
-    if (response.ok && data.authenticated) { markUnlocked(data.csrf_token); return; }
-    markLocked(data.configured === false ? "Web-Entsperrung ist am Gerät noch nicht eingerichtet." : "", data.configured === false);
+    const notice = lockNotice();
+    // A manual lock stays locked even if the logout request did not reach the box.
+    if (response.ok && data.authenticated && !notice?.manual) { markUnlocked(data.csrf_token); return; }
+    if (data.configured === false) markLocked("Web-Entsperrung ist am Gerät noch nicht eingerichtet.", true);
+    else markLocked(notice?.message || "", Boolean(notice?.isError));
   } catch (_) {
     markLocked("TRIAGE//BOX nicht erreichbar.", true);
   }
@@ -107,8 +142,9 @@ async function submitUnlock(event) {
 }
 async function lockSession() {
   try { await guardedFetch("/api/auth/logout", { method: "POST" }); } catch (_) { /* locked locally anyway */ }
-  markLocked("Oberfläche gesperrt.");
+  markLocked("Oberfläche gesperrt.", false, true);
 }
+setBackgroundInert(true);
 document.addEventListener("DOMContentLoaded", () => {
   $("unlockForm")?.addEventListener("submit", submitUnlock);
   $("lockSession")?.addEventListener("click", lockSession);
@@ -568,6 +604,7 @@ function uploadOfflinePackage(file) {
     request.open("POST", "/api/updates/offline");
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.setRequestHeader("X-Triage-CSRF", authState.csrf);
+    request.setRequestHeader("X-Triage-Activity", "1");
     request.setRequestHeader("X-Triage-Confirm", "offline-update");
     request.upload.addEventListener("progress", (event) => {
       if (!event.lengthComputable) return;
@@ -1409,6 +1446,32 @@ async function loadProfiles(preferredIds = activeProfileIds) {
   }
 }
 
+// Alpha 88: what the keyword search did not cover must be visible next to the numbers.
+function renderScanCoverage(summary) {
+  const archives = summary.archive_search || {};
+  const objectHits = summary.object_name_hits || [];
+  $("scanArchiveNotice").hidden = !summary.scan_archive_notice;
+  $("scanArchiveNotice").textContent = summary.scan_archive_notice || "";
+  const lines = [];
+  (archives.examples || []).forEach(item => lines.push(`ARCHIV · ${containerStateLabel(item.status)} · ${item.path}`));
+  if (summary.scan_object_notice) lines.push(summary.scan_object_notice);
+  objectHits.forEach(item => lines.push(`NAMENSTREFFER (SYMLINK/SONDEROBJEKT) · ${item.keyword} · ${item.path}`));
+  $("scanCoverageDetails").hidden = !lines.length;
+  $("scanCoverageTitle").textContent = objectHits.length
+    ? `NICHT DURCHSUCHTE ARCHIVE UND SYMLINKS · ${summary.object_name_matches} NAMENSTREFFER IN SYMLINKS/SONDEROBJEKTEN`
+    : "NICHT DURCHSUCHTE ARCHIVE UND SYMLINKS";
+  $("scanCoverageDetails").open = objectHits.length > 0;
+  $("scanCoverageExamples").textContent = lines.join("\n");
+}
+function containerStateLabel(status) {
+  return {
+    invalid_or_unsupported: "NICHT LESBAR", encrypted_headers: "NAMEN VERSCHLÜSSELT", incomplete: "UNVOLLSTÄNDIG",
+    tool_unavailable: "WERKZEUG FEHLT", access_denied: "ZUGRIFF VERWEIGERT", parser_failed: "PARSER FEHLGESCHLAGEN",
+    parser_unavailable: "PARSER NICHT VERFÜGBAR", parser_resource_limit: "PARSERLIMIT", limit_reached: "LIMIT ERREICHT",
+    not_reached: "NICHT MEHR ERREICHT",
+  }[status] || String(status).toUpperCase();
+}
+
 function renderResults(summary, hits = {}) {
   const status = summary.scan_status || "unknown";
   const incomplete = status !== "complete";
@@ -1427,6 +1490,7 @@ function renderResults(summary, hits = {}) {
     (item.read_errors || []).map(error => `${error.access || "Zugriff"} · ${error.path || "."} · ${error.errno ?? "—"}: ${error.error || "Lesefehler"}`).join("\n") +
     (item.read_errors_truncated ? "\nWeitere Fehlerdetails ausgelassen; Gesamtzähler umfasst alle Fehler." : "")
   ).join("\n");
+  renderScanCoverage(summary);
   const catalog = summary.filetype_catalog;
   $("archiveFiletypeCatalog").textContent = catalog
     ? `V${catalog.version} · SHA-256 ${catalog.sha256} · filetype-catalog.json`

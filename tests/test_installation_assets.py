@@ -164,6 +164,13 @@ def test_alpha87_web_unlock_is_installed_without_default_credentials() -> None:
     assert tracked == []
 
 
+def test_alpha88_service_keeps_the_capability_to_drop_parser_privileges() -> None:
+    service = (ROOT / "deploy/forensic-triage-web.service.in").read_text(encoding="utf-8")
+    directives = [line for line in service.splitlines() if line and not line.startswith("#")]
+    # "User=root" plus sandboxing removes CAP_SETUID (verified on systemd 257).
+    assert not any(line.startswith(("User=", "CapabilityBoundingSet=")) for line in directives)
+
+
 def test_alpha87_service_hardening_and_unlock_rate_limit() -> None:
     service = (ROOT / "deploy/forensic-triage-web.service.in").read_text(encoding="utf-8")
     nginx = (ROOT / "deploy/forensic-triage-nginx.conf.in").read_text(encoding="utf-8")
@@ -173,4 +180,5 @@ def test_alpha87_service_hardening_and_unlock_rate_limit() -> None:
     assert "limit_req_zone $binary_remote_addr zone=triagebox_unlock" in nginx
     assert "location = /api/auth/login" in nginx and "limit_req_status 429" in nginx
     assert "server_tokens off" in nginx
+    assert nginx.count("proxy_set_header Host $http_host;") == 2 and "Host $host;" not in nginx
     assert "X-Forwarded-Host" not in nginx

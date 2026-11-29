@@ -101,6 +101,18 @@ def apply_scan_quality(summary: dict[str, Any], partitions: list[dict[str, Any]]
         status = "partial" if any(s in {"ok", "partial"} for s in statuses) else "failed"
     if stored == "failed":
         status = "failed"
+    archive_notice = ""
+    archives = summary.get("archive_search")
+    if isinstance(archives, dict) and not archives.get("complete", True):
+        unsearched = int(archives.get("unsearched") or 0)
+        technical = int(archives.get("technical_failures") or 0)
+        archive_notice = (f"Archivsuche unvollständig: {unsearched} Archive nicht oder nur teilweise durchsucht"
+                          + (f", davon {technical} wegen eines Softwarefehlers." if technical else "."))
+        if technical:
+            # The software failed to search content it should have searched.
+            if status == "complete":
+                status = "partial"
+            warnings.append({"error": archive_notice, "read_errors": []})
     if status != "complete" and not warnings:
         warnings.append({"error": "Kein verlässlich vollständiger Abschluss dokumentiert.", "read_errors": []})
     affected = [str(p.get("slot", "?")) for p in allocated if p.get("scan_status") != "ok" or p.get("cleanup_failed")]
@@ -108,6 +120,7 @@ def apply_scan_quality(summary: dict[str, Any], partitions: list[dict[str, Any]]
                    scan_warnings=warnings, scan_error_count=counts["total"], scan_error_counts=counts,
                    scan_affected_partitions=affected,
                    scan_inventory_present=summary.get("scan_inventory_present", True),
+                   scan_archive_notice=archive_notice,
                    scan_quality_message="" if status == "complete" else INCOMPLETE_NOTICE,
                    scan_quality_action="Verbindung prüfen und eine erneute Sichtung in Betracht ziehen." if status != "complete" else "")
 
