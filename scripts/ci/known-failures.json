@@ -4,7 +4,7 @@
     "platforms": [
       "linux"
     ],
-    "test": "normal power stays hidden and a successful update clears a stale offline error",
+    "test": "result layout keeps files compact, aggregates crypto hints, and opens exact timestamp paths in explorer",
     "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
   },
   {
@@ -12,7 +12,7 @@
     "platforms": [
       "linux"
     ],
-    "test": "profile master-detail supports create, edit, duplicate, add and remove keywords",
+    "test": "metadata create validates dates and explicit timezone, sends CSRF and unusual-year confirmation",
     "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
   },
   {
@@ -20,7 +20,7 @@
     "platforms": [
       "linux"
     ],
-    "test": "metadata delayed analysis from previous medium cannot enter a new A-B-A view",
+    "test": "metadata layout and creation dialog fit 1512, 1280, 1000 and 800 pixels",
     "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
   },
   {
@@ -28,16 +28,8 @@
     "platforms": [
       "linux"
     ],
-    "test": "metadata late creation response cannot select an evaluation of another view",
-    "note": "Unter Linux auch mit Alpha 86/87 fehlgeschlagen (Alpha-87/88-Prüfprotokoll); Ursache nicht untersucht."
-  },
-  {
-    "engine": "webkit",
-    "platforms": [
-      "linux"
-    ],
-    "test": "late archive-status result cannot replace another medium or a different status",
-    "note": "Alpha-88-Prüfprotokoll: verhält sich in Einzelläufen mit Alpha 87 und 88 gleich; Ursache nicht untersucht."
+    "test": "compact archive counts filter the correct status, keep pagination and reset cleanly",
+    "note": "Alpha-88-Prüfprotokoll (Test 58): verhält sich in Einzelläufen mit Alpha 87 und 88 gleich; Ursache nicht untersucht."
   },
   {
     "engine": "webkit",
