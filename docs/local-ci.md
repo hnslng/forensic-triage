@@ -29,7 +29,7 @@ SSH-Konfiguration, VM-Skripte, Snapshots und die Integrations-Harness liegen **a
 
 Ohne `--ref` prüfen `test-quick.sh` und `test-full.sh` eine Kopie des Arbeitsverzeichnisses. `TBX_CI_PYTHON` wählt den Interpreter (mindestens 3.11), `TBX_CI_VENV` verwendet eine vorhandene Umgebung wieder (dann ohne Installationsprüfung). Node und das Netz für `pip` und `npm` werden benötigt.
 
-Exit-Codes: `0` bestanden (auch mit ausschließlich bekannten Fehlern), `1` fehlgeschlagen (mit `--strict` auch bei bekannten Fehlern), `2` Umgebung ungeeignet, `3` anderer Lauf aktiv.
+Exit-Codes: `0` bestanden (auch mit ausschließlich bekannten oder als instabil ausgewiesenen WebKit-Fehlern), `1` fehlgeschlagen (mit `--strict` auch bei bekannten oder instabilen Fehlern), `2` Umgebung ungeeignet, `3` anderer Lauf aktiv.
 
 ## Zuordnung zum Workflow
 
@@ -51,7 +51,7 @@ Unterschied zu GitHub: Debian 13 statt `ubuntu-latest`.
 
 ## Bekannte Browserfehler
 
-`scripts/ci/known-failures.json` nennt Tests, die bereits mit früheren Releases fehlschlugen. Sie werden **ausgeführt**, im Bericht einzeln mit Ergebnis eines Einzellaufs aufgeführt und ergeben `PASS_WITH_KNOWN_FAILURES`. Jeder andere Fehler ergibt `FAIL`, auch wenn der Einzellauf gelingt (zeitabhängige Fehler werden sichtbar gemacht, nicht übergangen). Die Liste ist keine Freigabe; Einträge entfernen, sobald die Ursache behoben ist.
+`scripts/ci/known-failures.json` nennt Tests, die bereits mit früheren Releases fehlschlugen. Sie werden **ausgeführt**, im Bericht einzeln mit Ergebnis eines Einzellaufs aufgeführt und ergeben `PASS_WITH_KNOWN_FAILURES`. Jeder andere Fehler ergibt `FAIL`. Einzige Ausnahme ist der zusätzliche WebKit-Lauf: Schlägt dort ein nicht gelisteter Test im Gesamtlauf fehl und besteht im Einzellauf, lautet das Ergebnis `PASS_UNSTABLE` und der Test wird namentlich genannt (in der Linux-VM trat in jedem Lauf ein anderer solcher Test auf). Chromium, das der Workflow selbst ausführt, bleibt streng. Die Liste ist keine Freigabe; Einträge entfernen, sobald die Ursache behoben ist.
 
 ## Berichte
 

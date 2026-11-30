@@ -294,20 +294,28 @@ class Run:
         return found
 
     def report(self, seconds: float) -> int:
-        failed_steps, known_only = [], []
+        failed_steps, known_only, unstable = [], [], []
         for step in self.steps:
             if step["status"] != "failed":
                 continue
             key = "ui-" + step["name"].rsplit(" ", 1)[-1]
             failures = self.tests.get(key, {}).get("failures", []) if step["name"].startswith("Browser") else []
+            # Only the additional WebKit run may be "unstable": the engine the workflow itself
+            # runs (Chromium) stays strict, because intermittent failures there can be real races.
+            flaky = [f for f in failures if not f.get("known") and f.get("isolated_rerun") == "passed"]
             if failures and all(f.get("known") for f in failures):
                 step["status"] = "known_failures"
                 known_only.append(step["name"])
+            elif key == "ui-webkit" and flaky and all(f.get("known") or f in flaky for f in failures):
+                step["status"] = "unstable"
+                unstable.append(step["name"])
+                self.notes.append("Instabile WebKit-Tests (im Gesamtlauf fehlgeschlagen, im Einzellauf bestanden): "
+                                  + "; ".join(f["name"] for f in flaky))
             else:
                 failed_steps.append(step["name"])
         skipped = [s["name"] for s in self.steps if s["status"] == "skipped"]
         result = "FAIL" if failed_steps or not self.steps else (
-            "PASS_WITH_KNOWN_FAILURES" if known_only else "PASS")
+            "PASS_UNSTABLE" if unstable else "PASS_WITH_KNOWN_FAILURES" if known_only else "PASS")
         release = Path("/etc/os-release")
         pretty = re.search(r'PRETTY_NAME="([^"]+)"', release.read_text()) if release.is_file() else None
         memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2**20

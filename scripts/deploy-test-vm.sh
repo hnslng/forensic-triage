@@ -38,7 +38,9 @@ for path in sorted(root.glob("*/report.json")):
     data = json.loads(path.read_text())
     if data["commit"] == commit:  # the newest report of a level decides
         passed.discard(data["level"])
-        if data["result"] in ("PASS", "PASS_WITH_KNOWN_FAILURES"):
+        if data["result"] == "PASS_UNSTABLE":
+            print(f"Hinweis: Stufe {data['level']} mit instabilen WebKit-Tests, siehe {path.parent / 'report.md'}")
+        if data["result"] in ("PASS", "PASS_WITH_KNOWN_FAILURES", "PASS_UNSTABLE"):
             passed.add(data["level"])
 missing = {"full", "linux"} - passed
 if missing:

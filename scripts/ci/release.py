@@ -48,6 +48,9 @@ def run(label: str, command: list[str], expect: tuple[str, ...] = (), timeout: i
     steps.append({"name": label, "status": "ok" if ok else "failed", "exit_code": code,
                   "missing_evidence": missing, "seconds": round(time.monotonic() - started, 1), "log": name})
     print(f"   {'ok' if ok else 'FEHLER'}  {steps[-1]['seconds']} s" + (f"  erwartet: {missing}" if missing else ""), flush=True)
+    verdict = re.search(r"^ERGEBNIS: (\S+)", output, re.M)
+    if verdict:
+        steps[-1]["note"] = verdict[1]
     if not ok:
         print("\n".join(output.splitlines()[-20:]))
     return ok
@@ -85,7 +88,7 @@ def installed(tag: str) -> bool:
 def service_scans() -> None:
     for fixture in ("fat32", "ntfs"):
         run(f"Dienstscan über nginx ({fixture}, Archivsuche)", dev(f"sudo -n tbx-itest run e2e {fixture}"),
-            (r'scan: 201 .*"scan_status": "complete", "files": 12,', r"parser: .*dropped"))
+            (r'scan: 201 .*"scan_status": "complete", "files": 12,', r'"entries_indexed": 5', r"parser: .*dropped"))
 
 
 def main() -> int:
