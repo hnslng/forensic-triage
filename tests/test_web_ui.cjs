@@ -2813,3 +2813,51 @@ test('archive and symlink coverage is shown next to the results', async t => {
   await page.evaluate(() => renderScanCoverage({}));
   assert.equal(await page.evaluate(() => document.getElementById('scanArchiveNotice').hidden && document.getElementById('scanCoverageDetails').hidden), true);
 });
+
+const interrupted = {
+  scan_status: 'partial', scan_inventory_present: true, file_count: 283417, directory_count: 120, keyword_matches: 4,
+  total_file_bytes: 1000, scan_quality_message: 'Sichtung unvollständig – Zeitlimit erreicht. 283.417 Dateien wurden erfasst und gespeichert.',
+  scan_interruption: { reason: 'timeout', reason_label: 'Zeitlimit erreicht', recovered: true, captured_files: 283417,
+    captured_directories: 120, captured_objects: 0, partitions_walked: 0, partitions_total: 2, checkpoint_utc: '2026-11-30T10:00:00Z' },
+  scan_phases: { inventory: 'partial', classification: 'captured', keywords: 'captured', period: 'not_configured', crypto: 'captured', containers: 'not_completed' },
+};
+
+test('interrupted sighting shows captured counts, phases and marks every statistic as a subset', async t => {
+  const { page } = await setup(t);
+  await page.evaluate(summary => { activeCaseNumber = 'TEST'; renderResults(summary); }, interrupted);
+  const text = await page.locator('#scanInterruption').textContent();
+  assert.match(text, /Zeitlimit erreicht/);
+  assert.match(text, /283\D417 Dateien/);
+  assert.match(text, /0 von 2/);
+  assert.match(text, /AUS CHECKPOINT WIEDERHERGESTELLT/);
+  assert.match(text, /ARCHIVANALYSE: NICHT ABGESCHLOSSEN/);
+  assert.match(text, /Teilmengen/);
+  assert.doesNotMatch(text, /%/);
+  assert.match(await page.locator('#scanQualityWarning').textContent(), /283\.417 Dateien wurden erfasst/);
+  assert.equal(await page.locator('#results').evaluate(el => el.classList.contains('subset-results')), true);
+  assert.match(await page.locator('#fileCount').evaluate(el => getComputedStyle(el, '::after').content), /TEILMENGE/);
+  await page.evaluate(() => renderResults({ scan_status: 'complete' }));
+  assert.equal(await page.locator('#scanInterruption').evaluate(el => el.hidden), true);
+  assert.equal(await page.locator('#results').evaluate(el => el.classList.contains('subset-results')), false);
+});
+
+test('cancelling a running sighting needs a second deliberate click', async t => {
+  const bodies = [];
+  const { page } = await setup(t, (url, request) => {
+    if (url.pathname !== '/api/scans/cancel') return null;
+    bodies.push(request.postDataJSON());
+    return { status: 202, json: { cancelling: true } };
+  });
+  await page.evaluate(() => {
+    activeCaseNumber = 'TEST'; activeOperator = 'HL'; serverActiveCase = { case_number: 'TEST', operator: 'HL' }; updateStartOverlay();
+    renderDevices([{ path: '/dev/sdx', vendor: 'V', model: 'M', serial: 'S', size: 8, media_type: 'usb', scan_supported: true, media_identity: 'kernel:1' }], ['/dev/sdx']);
+  });
+  const button = page.locator('button[data-cancel-device]');
+  assert.equal(await button.textContent(), 'SICHTUNG ABBRECHEN');
+  await button.click();
+  assert.equal(await button.textContent(), 'ABBRUCH BESTÄTIGEN');
+  assert.deepEqual(bodies, []);
+  await button.click();
+  await page.waitForFunction(() => document.querySelector('button[data-cancel-device]')?.disabled);
+  assert.deepEqual(bodies, [{ device_path: '/dev/sdx' }]);
+});

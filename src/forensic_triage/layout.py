@@ -53,8 +53,11 @@ def gpt_signature_present(device: Path) -> bool:
 
 def probe_signatures(device: Path) -> dict[str, Any]:
     """Low-level ``blkid`` probe of the whole disk (no cache, no udev database)."""
-    completed = run_command(["blkid", "-p", "-o", "export", str(device)], check=False,
-                            capture_output=True)
+    try:
+        completed = run_command(["blkid", "-p", "-o", "export", str(device)], check=False,
+                                capture_output=True)
+    except OSError as exc:
+        raise UnsupportedLayoutError("unknown", f"Dateisystemprüfung nicht möglich: {exc}") from exc
     values = dict(line.split("=", 1) for line in (completed.stdout or "").splitlines() if "=" in line)
     return {"exit": completed.returncode, "type": values.get("TYPE", ""),
             "partition_table": values.get("PTTYPE", ""), "usage": values.get("USAGE", "")}

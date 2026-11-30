@@ -2245,7 +2245,7 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
     if (state !== "scanning") cancelStates.delete(device.path);
     const cancelState = cancelStates.get(device.path);
     const cancelButton = state === "scanning"
-      ? `<button class="device-cancel" type="button" data-cancel-device="${escapeHtml(device.path)}" ${cancelState === "requested" ? "disabled" : ""}>${cancelState === "requested" ? "WIRD ABGEBROCHEN …" : cancelState === "armed" ? "ABBRUCH BESTÄTIGEN" : "SICHTUNG ABBRECHEN"}</button>`
+      ? `<button class="device-cancel" type="button" data-cancel-device="${escapeHtml(device.path)}" ${cancelState === "requested" ? "disabled" : ""}>${cancelLabel(cancelState)}</button>`
       : "";
     const stateReason = state === "timeout"
       ? "ABZIEHEN UND NEU VERBINDEN"
@@ -2522,15 +2522,28 @@ async function runScan(devicePath, standalone = true) {
   }
 }
 
+function cancelLabel(state) {
+  return state === "requested" ? "WIRD ABGEBROCHEN …" : state === "armed" ? "ABBRUCH BESTÄTIGEN" : "SICHTUNG ABBRECHEN";
+}
+
+// Only the button changes here; the device list is redrawn by the status updates.
+function paintCancelButton(devicePath) {
+  for (const button of document.querySelectorAll("button[data-cancel-device]")) {
+    if (button.dataset.cancelDevice !== devicePath) continue;
+    button.textContent = cancelLabel(cancelStates.get(devicePath));
+    button.disabled = cancelStates.get(devicePath) === "requested";
+  }
+}
+
 // Two deliberate clicks: the first arms the button, the second stops the sighting.
 async function cancelScan(devicePath) {
   if (cancelStates.get(devicePath) !== "armed") {
     cancelStates.set(devicePath, "armed");
-    renderDevices(devices);
+    paintCancelButton(devicePath);
     return;
   }
   cancelStates.set(devicePath, "requested");
-  renderDevices(devices);
+  paintCancelButton(devicePath);
   try {
     const response = await fetch("/api/scans/cancel", {
       method: "POST",
@@ -2543,7 +2556,7 @@ async function cancelScan(devicePath) {
   } catch (error) {
     cancelStates.delete(devicePath);
     setSystemState(`FEHLER: ${error.message}`, "error");
-    renderDevices(devices);
+    paintCancelButton(devicePath);
   }
 }
 
