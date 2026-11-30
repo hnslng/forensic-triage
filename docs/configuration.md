@@ -39,6 +39,12 @@ sudo systemctl restart forensic-triage-web.service
 | `FORENSIC_TRIAGE_WEB_ROOT` | `<Projekt>/web` | statische Oberfläche; für Releasewechsel an den Laufzeitlink binden |
 | `FORENSIC_TRIAGE_PROFILE` | `<Projekt>/profiles/default.yaml` | Start-/Kompatibilitätsprofil |
 | `FORENSIC_TRIAGE_SETTINGS_ROOT` | `<Projekt>/settings` beim Installer; sonst `settings` neben dem Fallordner | dauerhafte Profile und Dateityp-Katalog außerhalb von Release-Checkouts |
+| `FORENSIC_TRIAGE_CHECKPOINT_RECORDS` | `1000` | Datensätze je bestätigtem Stapel des Inventars |
+| `FORENSIC_TRIAGE_CHECKPOINT_SECONDS` | `2` | spätester zeitlicher Checkpoint bei Fortschritt |
+| `FORENSIC_TRIAGE_MIN_FREE_MB` | `128` | Speicherreserve; darunter endet die Erfassung mit Teilergebnis (`0` schaltet die Reserve ab) |
+| `FORENSIC_TRIAGE_RECOVERY_TIMEOUT_SECONDS` | `900` | Frist für den Abschluss einer unterbrochenen Sichtung (ohne Medienzugriff) |
+| `FORENSIC_TRIAGE_INDEX_THRESHOLD_BYTES` | `2097152` | ab dieser Größe von `files.csv` nutzt der Explorer einen Index |
+| `FORENSIC_TRIAGE_LOCK_DIR` | neben der Update-Wächterdatei | Verzeichnis der Aktionssperren; muss für Dienst und Update-Skript gleich sein |
 | `FORENSIC_TRIAGE_SCAN_TIMEOUT_SECONDS` | `180` | Frist bis zum Scan-Abbruchversuch in Sekunden; Kernel-/Aufräumgrenzen siehe unten |
 | `FORENSIC_TRIAGE_COMMAND_TIMEOUT_SECONDS` | `15` | Zeitlimit eines einzelnen Gerätebefehls in Sekunden |
 | `FORENSIC_TRIAGE_DEVICE_DISCOVERY_TIMEOUT_SECONDS` | `2` | Zeitlimit für `lsblk` bei der Geräteerkennung; danach höchstens 0,5 Sekunden Abbruchnachlauf |

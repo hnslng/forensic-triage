@@ -4,6 +4,10 @@
 
 TRIAGE//BOX ist ein Alpha-Prototyp. Keine Version ist für den ungeprüften Einsatz mit echten Beweismitteln freigegeben. Hardware-Schreibblocker, verschlüsselte Fallablage, HTTPS, Wiederherstellung und die Raspberry-Pi-Hardware sind nicht formal validiert.
 
+## Stand Alpha 89 (Release-Kandidat)
+
+Alpha 89 speichert Inventare stapelweise, koordiniert gefährliche Aktionen atomar und prozessübergreifend und schließt die in Alpha 88 dokumentierten Lücken bei Geräteauswahl, Cookies und Anmeldung. Der Passphrasenbefehl liegt unter `/opt/triagebox-current/.venv/bin/forensic-triage-web-passphrase`. Einzelheiten: [Sicherheitsarchitektur](docs/security-architecture.md), [Inventararchitektur](docs/inventory-architecture.md).
+
 ## Stand Alpha 88
 
 Alpha 88 korrigiert Fehler von Alpha 87 (siehe [Changelog](CHANGELOG.md) und [Prüfnachweis](docs/validation-2026-11-29-alpha88.md)). **Alpha 87 nicht installieren.** Die folgenden Schutzmaßnahmen stammen aus Alpha 87 und gelten mit den Korrekturen.
@@ -22,7 +26,7 @@ Alpha 87 setzt die Sicherheitsbefunde des unabhängigen Reviews zu Alpha 86 soft
 
 ## Verbleibende Sicherheitsrisiken
 
-- Bekannt und noch offen: Power/Update und Scanstart schließen sich bei Gleichzeitigkeit nicht sicher aus; zwischen Geräteauswahl und Identitätsaufnahme wird die Verbindungsnummer nicht verglichen; ein unsauber formatiertes fremdes Cookie desselben Hosts verhindert die Anmeldung; die Anmeldebremse ist bei parallelen Versuchen nicht exakt.
+- Die Aktionssperren wirken gegen Gleichzeitigkeit und Fehlbedienung, nicht gegen jemanden mit root-Rechten; direkt am System gestartete Befehle wie `systemctl reboot` umgehen sie.
 - Kein HTTPS. Passphrase und Sitzungscookie werden über HTTP übertragen. Das ist ein **Freigabeblocker** für jede Dateivorschau und für vertrauliche Inhalte.
 - Der Webdienst läuft als root. Die systemd-Härtung ist konservativ und auf dem Pi ungeprüft. Die Trennung in einen unprivilegierten Webdienst und einen privilegierten Helfer ist ein verbindlicher Folgeauftrag.
 - nginx lässt weiterhin alle privaten IPv4-Netze zu. Die Entsperrung ist die eigentliche Zugriffsgrenze.

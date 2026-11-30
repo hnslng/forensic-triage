@@ -21,13 +21,28 @@ Jede neu erfasste Partition speichert `read_error_counts` mit `file`, `directory
 
 Die Zusammenfassung enthält `scan_status`, `scan_quality_version`, `scan_error_count`, `scan_error_counts`, `scan_affected_partitions` und `scan_inventory_present`. Der Gesamtfehlerzähler berücksichtigt zusätzlich dokumentierte Partitions-/Abschlussfehler. Historische Fehlerlisten ohne getrennte Zähler erlauben nur die Auswertung der tatsächlich gespeicherten Meldungen; nicht protokollierte Fehler sind nicht rekonstruierbar.
 
-Lesbare Nachbardateien und andere sichere Bereiche werden weiter erfasst. Schlägt das Unmount oder das Entfernen des temporären Mountpunkts fehl, bleiben bereits erfasste Metadaten verfügbar. Weitere Medienzugriffe dieses Laufs enden; die Oberfläche hält das Gerät in der vorhandenen Quarantäne. Ein Gerätebefehls-Timeout beendet ebenfalls die weitere Partitionsbearbeitung und erhält bereits verfügbare Ergebnisse. Das Betriebssystem-/Worker-Gesamtzeitlimit bleibt unverändert: Bei einem hart beendeten Prozess kann noch nicht gespeicherter Arbeitsspeicherbestand nicht wiederhergestellt werden. Die reservierte Sichtung bleibt als nicht erfolgreich abgeschlossener Versuch sichtbar. Ein inkrementelles Wiederaufnahmesystem ist nicht implementiert.
+Lesbare Nachbardateien und andere sichere Bereiche werden weiter erfasst. Schlägt das Unmount oder das Entfernen des temporären Mountpunkts fehl, bleiben bereits erfasste Metadaten verfügbar. Weitere Medienzugriffe dieses Laufs enden; die Oberfläche hält das Gerät in der vorhandenen Quarantäne. Ein Gerätebefehls-Timeout beendet ebenfalls die weitere Partitionsbearbeitung und erhält bereits verfügbare Ergebnisse.
+
+## Unterbrochene Sichtungen (ab Alpha 89)
+
+Das Inventar wird während der Sichtung stapelweise gespeichert ([Inventararchitektur](inventory-architecture.md)). Nach Zeitlimit, Abbruch, Absturz, Neustart, entferntem Datenträger oder knappem Speicher entsteht daraus ein Ergebnis mit Status `partial` und `scan_interruption`:
+
+| Feld | Bedeutung |
+|---|---|
+| `reason`, `reason_label` | `timeout`, `cancelled`, `worker_failed`, `service_restart`, `storage_full`, `device_removed` |
+| `captured_files`, `captured_directories`, `captured_objects` | tatsächlich gespeicherte Datensätze, keine Hochrechnung |
+| `partitions_total`, `partitions_walked` | vollständig durchlaufene Volumes |
+| `recovered`, `checkpoint_utc` | nachträglich aus dem Checkpoint abgeschlossen |
+
+`scan_phases` bewertet Inventarisierung, Klassifizierung, Stichwörter, Krypto-Erkennung, Zeitraum und Archivanalyse getrennt. `captured` bedeutet: für die gespeicherten Datensätze durchgeführt. `scan_statistics_scope: captured_subset` kennzeichnet, dass Datenvolumen, Kategorien, Treffer, Kryptohinweise, Zeitraumwerte, größte und jüngste Dateien Teilmengen sind; Oberfläche, Textprotokoll und PDF sagen das ausdrücklich. Eine Gesamtzahl oder ein Prozentwert wird nicht angegeben. Exporte entstehen beim Abruf aus dem gespeicherten Stand und tragen denselben Qualitätsstatus.
+
+Die Identität lautet dann `confirmed` (Abschlussprüfung hatte stattgefunden) oder `confirmed_checkpoint` (bis zum letzten Checkpoint geprüft). Bei festgestellter Abweichung entsteht kein Ergebnis.
 
 ## Fallregister und Audit
 
 Reservierungen und Fehlereignisse des bestehenden Audits bilden fehlgeschlagene oder nicht sicher abgeschlossene Versuche in Kacheln, Fallprotokoll, CSV, Text und PDF ab. Es ist keine neue Datenbanktabelle nötig. Bestehende Sichtungsnummern, Entscheidungen und Audit-Ereignisse werden nicht umgeschrieben. Mehrere Fehlermeldungen derselben reservierten Sichtung erzeugen einen Registereintrag; ein bereits registriertes Ergebnis bekommt keinen zusätzlichen Fehlversuchseintrag.
 
-`scan_completed` bleibt aus Kompatibilitätsgründen der Name für die Registrierung eines verfügbaren Ergebnisses. Neue Ereignisse enthalten zusätzlich `scan_status`, `inventory_complete`, Fehlerzahl und betroffene Partitionen. Ein gespeichertes Ergebnis mit `failed` ist ausdrücklich keine vollständig erfolgreiche Sichtung. Technische Fehler ohne registrierbares Inventar erhalten genau ein `scan_failed`-Ereignis. Scheitert nach einer erfolgreichen Registrierung nur noch die Antwort-/Exportverarbeitung, wird kein widersprüchlicher zweiter Scanabschluss erzeugt.
+`scan_completed` bleibt aus Kompatibilitätsgründen der Name für die Registrierung eines Ergebnisses; unterbrochene Sichtungen werden als `scan_interrupted` protokolliert. Neue Ereignisse enthalten zusätzlich `scan_status`, `inventory_complete`, Fehlerzahl und betroffene Partitionen. Ein gespeichertes Ergebnis mit `failed` ist ausdrücklich keine vollständig erfolgreiche Sichtung. Technische Fehler ohne registrierbares Inventar erhalten genau ein `scan_failed`-Ereignis. Scheitert nach einer erfolgreichen Registrierung nur noch die Antwort-/Exportverarbeitung, wird kein widersprüchlicher zweiter Scanabschluss erzeugt.
 
 ## Nicht sichern
 

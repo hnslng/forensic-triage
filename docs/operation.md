@@ -78,6 +78,10 @@ Regulär vorhandene versteckte Dateien und Ordner erscheinen im Metadateninventa
 
 „Sichtung & Entscheidung öffnen“ führt in die zugehörige Detailansicht. Nach dem Speichern wird die nächste offene Sichtung angeboten. Führt das TRIAGE//BOX-Logo vorher zurück zum Dashboard, erscheint die noch offene Liste erneut. Mit „Später“ kann sie bewusst geschlossen werden; ein amberfarbener Dashboard-Hinweis bleibt bis zur Abarbeitung sichtbar. Bereits entschiedene Offline-Medien bleiben getrennt in der Fallhistorie. Ein fehlgeschlagener Geräteabruf gilt ausdrücklich nicht als Abziehen und löst die Entscheidungszentrale nicht aus.
 
+## Unterbrochene Sichtungen (ab Alpha 89)
+
+Eine laufende Sichtung lässt sich an der Medienkarte mit **SICHTUNG ABBRECHEN** und anschließender Bestätigung beenden. Bereits gespeicherte Datensätze erscheinen als unvollständige Sichtung. Nach Zeitlimit, Absturz, Neustart oder gezogenem Stick gilt dasselbe; nach einem Neustart wird das Teilergebnis beim Dienststart ergänzt. Die Anzeige nennt Grund, erfasste Anzahl und welche Auswertungen fehlen. Für „Nicht sichern“ bleiben Bestätigung und Begründung nötig. Eine erneute Untersuchung ist immer eine neue Sichtung.
+
 ## 5. Entscheidung dokumentieren
 
 - **Sichern:** Medium soll in den nachfolgenden Sicherungs-/Laborprozess überführt werden. Erst jetzt ist eine offizielle Beweismittel-/Asservatennummer Pflicht.

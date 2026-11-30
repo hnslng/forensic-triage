@@ -1,6 +1,13 @@
 # Roadmap und nächste Schritte
 
-Dokumentationsstand: 29. November 2026 · Anwendung: `v0.2.0-alpha.88`.
+Dokumentationsstand: 30. November 2026 · veröffentlicht: `v0.2.0-alpha.88` · Release-Kandidat: Alpha 89.
+
+## Nach Alpha 89
+
+1. Prüfung und Freigabe des Kandidaten; danach Pi-Abnahme (Speicher, Laufzeit, SD-Karte, Stromausfall, echte Sticks, `ntfs-3g`).
+2. Privilegientrennung und Parser-Sandbox einschließlich 7-Zip und eigenem Zeitbudget je Archiv.
+3. HTTPS; Audit-Hashkette und signierte Manifeste.
+4. Zeitstempel (FAT/exFAT) und Stichwortsemantik, danach die Vorschau.
 
 ## Nach Alpha 88
 

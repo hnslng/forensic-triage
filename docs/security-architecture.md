@@ -1,5 +1,24 @@
 # Sicherheitsarchitektur ab Alpha 87
 
+## Ergänzung Alpha 89: Aktionskoordination und Grenzen
+
+Prüfung und Reservierung konfliktbehafteter Aktionen geschehen unter **einer** Sperre im Webdienst. Jede Reservierung hält zusätzlich Dateisperren (`flock`) unter `/run/forensic-triage-locks/`:
+
+| Aktion | Sperren | Abgewiesen, solange |
+|---|---|---|
+| Sichtung (Start bis Registrierung) | Aktivität geteilt, Gerät exklusiv, Fall geteilt | Update, Systemaktion, Auswurf desselben Geräts, Entfernen des Falls |
+| Wiederherstellung, Fallstart, Zeitraumauswertung | Aktivität geteilt, Fall geteilt | Update, Systemaktion, Entfernen des Falls |
+| Auswurf | Aktivität geteilt, Gerät exklusiv | Systemaktion, Sichtung desselben Geräts |
+| Update-Installation | Wächterdatei, kurz Aktivität exklusiv | Sichtung, aktiver Fall, laufende Fall-/Gerätearbeit, anderes Update |
+| Neustart, Herunterfahren | Markierung `power-requested`, kurz Aktivität exklusiv | wie Update, außerdem laufende Update-Prüfung |
+| Fall entfernen | Fall exklusiv | Sichtung, Auswertung, Wiederherstellung, aktiver Fall |
+
+Der Scanprozess **erbt** seine Dateisperren: Sie bleiben bestehen, solange er lebt, auch wenn der Webdienst neu startet. Das Update-Skript nimmt dieselbe Aktivitätssperre exklusiv und bricht bei laufender Sichtung ab. Verwaiste Wächterdateien verfallen nach 30 Sekunden, wenn weder Updatedienst noch Update-Skript aktiv sind und der Webdienst sie nicht selbst hält. Lesende Anfragen werden nie blockiert.
+
+Außerdem: Die Geräteauswahl vergleicht die Kernel-Verbindungsinstanz mit dem Identitätssnapshot; fremde Cookies desselben Hosts stören die Anmeldung nicht; je Adresse läuft höchstens ein Entsperrversuch, höchstens zwei Ableitungen gleichzeitig; eine neue Passphrase beendet bestehende Sitzungen; stumme Verbindungen werden nach 60 Sekunden getrennt.
+
+**Unverändert offen:** HTTPS, Privilegientrennung, Parser-Sandbox (7-Zip als root), Manipulationsschutz von Audit und Manifesten, Automount-Verhinderung, FAT-Zeitzonen. Die Dateisperren schützen vor Fehlbedienung und Gleichzeitigkeit, nicht gegen Angreifer mit root-Rechten. Ein manuell als root gestartetes `systemctl reboot` umgeht sie.
+
 > **Korrekturen mit Alpha 88 (29.11.2026).** Mehrere Aussagen zu Alpha 87 trafen nicht zu: Der ZIP/ISO-Parser war nach Updates und im Dienstbetrieb funktionslos, die Leerlaufsperre griff bei offener Oberfläche nicht, und die Löschsperre war über abweichende Schreibweisen umgehbar. Der Text unten beschreibt den Stand Alpha 88. `norecovery` für XFS ist praktisch unerreichbar, weil The Sleuth Kit XFS nicht erkennt und die Partition vorher übersprungen wird.
 
 Stand: 28.11.2026 · `v0.2.0-alpha.87`. Dieses Dokument beschreibt die softwareseitig umgesetzten Schutzgrenzen und ihre Grenzen. Alle Aussagen wurden lokal unter macOS mit synthetischen Daten automatisiert geprüft. **Eine Prüfung auf dem Raspberry Pi steht aus** (Kernel, nginx, systemd, echte Medien).

@@ -25,6 +25,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 - [Architektur](architecture.md)
 - [Lokale Fallakte und Protokollierung](case-archive.md)
 - [Testplan](test-plan.md)
+- [Inventararchitektur, Checkpoints und Wiederherstellung](inventory-architecture.md)
 - [Lokale CI und Test-Deployment](local-ci.md)
 - [Realistische USB-/CD-Testmedien](test-media.md)
 - [Vorbereitung einer möglichen öffentlichen Bereitstellung](publication-review-2026-08-27.md)

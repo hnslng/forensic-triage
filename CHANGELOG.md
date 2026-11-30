@@ -2,6 +2,20 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
+## [0.2.0-alpha.89] – Release-Kandidat, nicht veröffentlicht
+
+Robuste Inventarisierung und Betriebssicherheit. Einzelheiten: `docs/inventory-architecture.md`, Prüfnachweis `docs/validation-2026-11-30-alpha89.md`.
+
+- **Teilinventar:** Datensätze werden während der Sichtung stapelweise in einer Arbeitsdatenbank auf der Box gespeichert. Nach Zeitlimit, Abbruch, Absturz, Neustart, entferntem Medium oder vollem Speicher entsteht ein ausdrücklich unvollständiges Ergebnis. Bei Identitätsabweichung wird weiterhin alles verworfen.
+- **Abbrechen:** Laufende Sichtungen lassen sich in der Oberfläche (zwei Klicks) abbrechen.
+- **Speicher und Tempo:** Abschluss in einem Durchlauf, vorbereitete Stichwort-, Krypto- und Backup-Regeln, paginierter Explorer-Index für große Inventare, ZIP-Export und Zwischenindizes auf dem Datenträger.
+- **Aktionssperren:** Sichtung, Update, Neustart, Auswurf, Falllöschung und Wiederherstellung schließen sich atomar und prozessübergreifend aus. Behoben: laufende Updatedienste („activating“) wurden nicht erkannt; die Wächterdatei konnte nach deaktivierten Updates liegen bleiben.
+- **Datenträger ohne Partitionstabelle:** FAT, exFAT, NTFS und ext2/3/4 direkt auf dem Gerät werden gesichtet; alles Uneindeutige wird abgewiesen.
+- **Kleinere Befunde:** Geräteauswahl (`diskseq`), fremde Cookies, parallele Anmeldeversuche, Sitzungen nach Passphrasenwechsel, Pfad des Passphrasenbefehls; ein Umount-Fehler verdeckt keine Identitätsabweichung mehr.
+- **Installer:** installiert `ntfs-3g`. **Updates installieren keine Systempakete**; vorhandene Installationen mit `dpkg -l ntfs-3g` prüfen.
+- **nginx:** längere Antwortzeit nur für Sichtung, Export und Explorer; das Scan-Zeitlimit ist unverändert.
+- **Weiterhin offen:** HTTPS, Privilegientrennung, Parser-Sandbox und -Zeitbudget, FAT-Zeitzonen, Stichwortsemantik, Audit-Manipulationsschutz, Pi- und Hardwareabnahme.
+
 ## [0.2.0-alpha.88] – 2026-11-29
 
 Korrekturrelease zu Alpha 87. Alpha 87 ließ sich unter Linux weder online noch offline von Alpha 86 aktualisieren und durchsuchte im Dienstbetrieb keine ZIP- und ISO-Archive. **Alpha 87 nicht installieren.** Prüfnachweis: `docs/validation-2026-11-29-alpha88.md`.

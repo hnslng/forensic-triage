@@ -200,8 +200,9 @@ Vor realem Betrieb muss das Fallarchiv auf verschlüsseltem, zugriffsgeschützte
 
 ## Projektstatus
 
-- Paketversion: `0.2.0a88` (Python/PEP 440)
-- Git-/Releasebezeichnung: `v0.2.0-alpha.88`
+- Paketversion: `0.2.0a89` (Release-Kandidat, **nicht veröffentlicht**)
+- Letzter veröffentlichter Release: `v0.2.0-alpha.88`; geplante Bezeichnung des Kandidaten: `v0.2.0-alpha.89`
+- Kandidat Alpha 89: [Prüfprotokoll](docs/validation-2026-11-30-alpha89.md), [Inventararchitektur](docs/inventory-architecture.md)
 - aktueller Nachweis: [Alpha-88-Prüfprotokoll](docs/validation-2026-11-29-alpha88.md) (Linux-VM); Pi-Installation und Hardwareabnahme stehen aus. Vorher: [Alpha-87-Prüfprotokoll](docs/validation-2026-11-28-alpha87.md), [Alpha-86-Prüfprotokoll](docs/validation-2026-11-01-alpha86.md). [Zeitraum-/Stichwortauswertung](docs/metadata-evaluations.md), [Scanqualität und Entscheidungen](docs/scan-quality.md).
 - offene Arbeiten: [vollständige Gegenprüfung K1–K5/W1–W9 mit priorisierten To-dos](docs/AUDIT_ALPHA84_TODOS.md)
 - automatisierte Tests: siehe [Alpha-88-Prüfnachweis](docs/validation-2026-11-29-alpha88.md). Pi-Hardware und native Safari-Eingabe bleiben gesonderte Abnahmen.

@@ -40,6 +40,10 @@ Der anschließende Sprung Alpha 45 → Alpha 48 wurde am Raspberry Pi erfolgreic
 
 Ein beschädigtes, manipuliertes, altes oder mit einem fremden Schlüssel signiertes Paket wird vor der Aktivierung abgelehnt. Während einer angeforderten Installation sperrt eine Datei unter `/run` zusätzlich neue Fall- und Scanstarts – auch aus einem zweiten Browserfenster.
 
+## Sperren ab Alpha 89
+
+Eine Installation startet nur ohne laufende Sichtung, Fallarbeit oder anderes Update. Das Update-Skript nimmt zusätzlich exklusiv die Aktivitätssperre unter `/run/forensic-triage-locks/` und bricht ab, solange ein Scanprozess lebt, auch bei Aufruf von Hand. Das Update **von** Alpha 88 läuft noch mit dem alten Skript und seinen Prüfungen.
+
 ## Bewusste Grenze
 
 Offline-Updates übernehmen die bereits installierte Python-Umgebung. Ein Release, das Systempakete, Python-Abhängigkeiten oder Build-Abhängigkeiten verändert, wird deshalb abgelehnt und muss über den Online-Updater beziehungsweise eine Wartungsinstallation eingespielt werden. Das verhindert, dass ein Paket nur teilweise funktioniert.

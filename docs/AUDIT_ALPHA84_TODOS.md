@@ -4,6 +4,21 @@
 
 Stand: **22. Oktober 2026**. Grundlage: der vom Projektinhaber übergebene Prüfbericht zu Alpha 82, gegengeprüft am lokalen Alpha-84-Code (`v0.2.0-alpha.84`, Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`) samt nachfolgender Dokumentation. Keine Programm-, Installer- oder Systemänderung bei dieser Gegenprüfung. Keine Server-/GitHub-Zugriffe, keine Prüfung oder Änderung am FCA-Projekt.
 
+## Ergänzung 30.11.2026 / Alpha 89 (Release-Kandidat)
+
+| ID | Befund | Alpha 89 | Nachweis | Rest |
+|---|---|---|---|---|
+| R3, K3 | Teilinventar geht verloren | softwareseitig behoben | `test_alpha89_recovery.py`, Abbruchtests in der VM | Pi, Stromausfall |
+| R7 | RAM bei großen Inventaren | weitgehend behoben | Messreihen im Prüfnachweis | Verzeichnisse mit sehr vielen Einträgen; Pi-Messung |
+| N10 | Gleichzeitigkeit | softwareseitig behoben | `test_alpha89_actions.py`, VM | root-Befehle am System |
+| N11 | Auswahllücke | softwareseitig behoben | Test mit simulierter Neuverbindung | Hardware |
+| N12, N13 | Cookie, parallele Anmeldung | softwareseitig behoben | `test_alpha89_actions.py` | – |
+| N15 | ungetestete Linux-Pfade | teilweise | echte Mounts, Entfernen, Parser in der VM | root-CI deckt nicht alle Pfade ab |
+| N17 | gesammelt | teilweise: Sitzungen bei neuer Passphrase, Befehlspfad, Umount verdeckt Identität nicht | Tests | scrypt-Stärke (Pi-Messung), XFS-Zweig, Teilnachweise im Export |
+| N22 | `ntfs-3g` fehlt | im Installer behoben | Neuinstallation in der VM | Updates installieren keine Pakete |
+| R11 | Medien ohne Partitionstabelle | softwareseitig behoben | Linux-Fixtures mit Hashvergleich | Hardware; weitere Dateisysteme abgewiesen |
+| N14, R5, R8, R9, R10 | Parserbudget, FAT-Zeiten, Manifestschutz, Sandbox, Stichwörter | offen | – | Folgearbeit |
+
 ## Ergänzung 29.11.2026 / Alpha 88: Gegenreview zu Alpha 87 und Linux-Prüfung
 
 Die Statusangaben zu Alpha 87 in der folgenden Tabelle R1–R14 waren teilweise zu günstig. Befunde N1–N21 stammen aus Gegenreview und Linux-Testumgebung.
