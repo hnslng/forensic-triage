@@ -1,5 +1,7 @@
 """Action coordination: deterministic races over real HTTP; dangerous actions are simulated."""
+import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,6 +13,7 @@ import pytest
 
 import forensic_triage.web as web
 from forensic_triage import actions
+from forensic_triage.finalize import snapshot_is_sealed
 from synthetic_media import IDENTITY, build_tree, use_synthetic_worker
 from test_web_security import Client, server  # noqa: F401  (pytest fixture)
 
@@ -348,6 +351,40 @@ def test_service_restart_recovers_orphaned_sightings_once(server, monkeypatch, m
     audit = (server.case_store.case_path("SYNTH") / "audit.log").read_text()
     assert audit.count('"scan_interrupted"') == 1 and "service_restart" in audit
     assert not list(server.case_store.root.glob("*/media/*/scans/*/inventory.work*"))
+
+
+@pytest.mark.parametrize("step", ["record_scan_failure", "refresh_exports"])
+def test_full_local_disk_still_answers_and_keeps_registered_results(server, monkeypatch, medium, step):
+    """Found with a real full filesystem: auditing or exporting can fail as well."""
+    from forensic_triage import scan_process
+    stop = "kill@records:3" if step == "record_scan_failure" else ""
+    use_synthetic_worker(monkeypatch, medium, stop, batch=10)
+    monkeypatch.setattr(web, "run_isolated_scan", scan_process.run_isolated_scan)
+    monkeypatch.setattr(web.subprocess, "run", subprocess.run)
+    client = clients(server, 1)[0]
+
+    def full(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    if step == "record_scan_failure":
+        monkeypatch.setattr(server.case_store, step, full)
+        status, body, _ = client.call("POST", "/api/scans", SCAN)
+        assert status == 500 and "nicht vollständig" in body["error"]
+    else:
+        original = server.case_store.record_scan
+
+        def registered_then_full(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(server.case_store, "refresh_exports", full)
+                return original(*args, **kwargs)
+
+        monkeypatch.setattr(server.case_store, "record_scan", registered_then_full)
+        status, body, _ = client.call("POST", "/api/scans", SCAN)
+        assert status == 201 and body["summary"]["scan_status"] == "complete"
+        result = next(server.case_store.root.glob("*/media/*/scans/*"))
+        assert snapshot_is_sealed(result) and not list(result.glob("inventory.work*"))
+        assert "scan_interruption" not in json.loads((result / "summary.json").read_text())
+    wait_for(lambda: not web.active_device_paths())
 
 
 # ---------------------------------------------------------------------------

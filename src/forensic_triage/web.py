@@ -749,12 +749,25 @@ def cancel_scan(path: str) -> bool:
     return True
 
 
+def record_failure(server: Any, *args: Any, **kwargs: Any) -> None:
+    """Audit a failed sighting. A full or failing local disk must not hide the answer."""
+    try:
+        server.case_store.record_scan_failure(*args, **kwargs)
+    except (OSError, sqlite3.Error):
+        logging.exception("failed sighting could not be audited; the reservation remains in the register")
+
+
 def recover_sighting(server: Any, case_number: str, sighting_number: str, operator: str, result_dir: Path,
                      reason: str, *, audit_failure: bool = False) -> tuple[dict[str, Any] | None, str]:
     """Reconstruct and register one interrupted sighting; return (record, status).
 
     ``audit_failure`` records unusable results; a running scan request does that itself.
     """
+    registered = server.case_store.registered_media(case_number, result_dir.name)
+    if registered is not None:
+        # A registered snapshot is never rewritten, even if later steps (exports) failed.
+        discard_work_files(result_dir)
+        return server.case_store.media_detail(registered), "registered"
     try:
         # A separate process keeps memory use of large reconstructions out of the web service.
         run_isolated_scan({"scan_kind": "recover", "result_dir": str(result_dir), "reason": reason},
@@ -765,8 +778,8 @@ def recover_sighting(server: Any, case_number: str, sighting_number: str, operat
         status = getattr(exc, "recovery_status", None) or "failed"
         logging.warning("recovery of %s: %s (%s)", result_dir, status, exc)
         if audit_failure and status in {"empty", "refused", "damaged"}:
-            server.case_store.record_scan_failure(
-                case_number, sighting_number, operator, "", recovery.OUTCOMES[status],
+            record_failure(
+                server, case_number, sighting_number, operator, "", recovery.OUTCOMES[status],
                 details={"scan_status": "unknown" if status == "damaged" else "failed",
                          "recovery_status": status, "interruption_reason": reason})
         return None, status
@@ -794,10 +807,6 @@ def recover_pending_sightings(server: Any) -> int:
             continue
         try:
             if server.case_store.case_detail(case_number) is None:
-                continue
-            if any(item.get("scan_id") == result_dir.name
-                   for item in server.case_store.case_detail(case_number)["media"]):
-                discard_work_files(result_dir)  # registered; only the cleanup was missed
                 continue
             lock = ScanLock(result_dir)
             if not lock.acquire():
@@ -2128,8 +2137,8 @@ class TriageHandler(BaseHTTPRequestHandler):
                 record["cases"] = self.server.case_store.list_cases()
                 self._json(HTTPStatus.CREATED, {**record, "interrupted": reason})
                 return True
-            self.server.case_store.record_scan_failure(
-                case_number, sighting_number, operator, device_path, error,
+            record_failure(
+                self.server, case_number, sighting_number, operator, device_path, error,
                 details={**(details or {}), **({"recovery_status": status} if status != "none" else {})})
             return False
 
@@ -2190,8 +2199,8 @@ class TriageHandler(BaseHTTPRequestHandler):
                 "case": case_number, "device": device_path, "kind": exc.kind, "stage": exc.stage,
             }, level="error")
             if sighting_number and record is None:
-                self.server.case_store.record_scan_failure(
-                    case_number, sighting_number, operator, device_path, str(exc),
+                record_failure(
+                    self.server, case_number, sighting_number, operator, device_path, str(exc),
                     details={"failure_kind": exc.kind, "identity_stage": exc.stage,
                              "identity_mismatches": exc.mismatches,
                              "selected_identity": {key: device.get(key) for key in ("vendor", "model", "serial", "size", "path", "media_identity")},

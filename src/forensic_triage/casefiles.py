@@ -401,6 +401,13 @@ class CaseStore:
                 result["evidence_dir"] = None
         return result
 
+    def registered_media(self, case_number: str, scan_id: str) -> int | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT media.id FROM media JOIN cases ON cases.id=media.case_id "
+                "WHERE cases.case_number=? AND media.scan_id=?", (safe_component(case_number), scan_id)).fetchone()
+        return None if row is None else int(row["id"])
+
     def has_reservation(self, case_number: str, sighting_number: str) -> bool:
         with self._connect() as connection:
             rows = connection.execute(
