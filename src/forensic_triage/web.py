@@ -1727,6 +1727,7 @@ class TriageHandler(BaseHTTPRequestHandler):
             if refusal:
                 self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
+        # Answered only after the reservation is settled.
         try:
             subprocess.run(
                 ["/usr/bin/systemctl", "start", "--no-block", f"forensic-triage-update@{action}.service"],
@@ -1737,14 +1738,15 @@ class TriageHandler(BaseHTTPRequestHandler):
                 "Update-Installation angefordert" if action == "install" else "Update-Prüfung angefordert",
                 level="info" if action == "check" else "warning",
             )
-            self._json(HTTPStatus.ACCEPTED, {"update": read_update_status(), "action": action})
+            status, answer = HTTPStatus.ACCEPTED, {"update": read_update_status(), "action": action}
         except (OSError, subprocess.SubprocessError) as exc:
             if guard_claimed:
                 self.server.update_guard_file.unlink(missing_ok=True)
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"})
+            status, answer = HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"}
         finally:
             if guard_claimed:
                 OWNED_GUARDS.discard(str(self.server.update_guard_file))  # now held by the updater
+        self._json(status, answer)
 
     def _post_offline_update(self) -> None:
         if self.headers.get("X-Triage-Confirm") != OFFLINE_UPDATE_CONFIRMATION:
