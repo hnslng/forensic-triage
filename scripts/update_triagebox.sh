@@ -25,6 +25,7 @@ UPDATE_GIT_ROOT="${FORENSIC_TRIAGE_UPDATE_GIT_ROOT:-/opt/triagebox}"
 OFFLINE_PACKAGE="${FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE:-/var/lib/forensic-triage/offline-update.tbu}"
 ALLOWED_SIGNERS="${FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS:-/etc/forensic-triage/offline-update-allowed-signers}"
 GUARD_FILE="${FORENSIC_TRIAGE_UPDATE_GUARD_FILE:-/run/forensic-triage-update-requested}"
+LOCK_DIR="${FORENSIC_TRIAGE_LOCK_DIR:-$(dirname "$GUARD_FILE")/forensic-triage-locks}"
 target=""
 current_version="unbekannt"
 failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
@@ -65,6 +66,8 @@ on_exit() {
 trap on_exit EXIT
 
 if [[ "$UPDATE_ENABLED" != "true" ]]; then
+  # The web service may already have reserved an installation; give that back.
+  if [[ "$ACTION" != "check" ]]; then rm -f -- "$GUARD_FILE"; fi
   write_status "disabled" "UPDATES SIND IN DER KONFIGURATION DEAKTIVIERT"
   finished=true
   exit 0
@@ -79,6 +82,13 @@ fi
 if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
   (umask 077; printf '%s\n' "$$" >"$GUARD_FILE")
   guard_owned=true
+  # New sightings are blocked by the guard now. A running one holds this lock.
+  install -d -m 0700 "$LOCK_DIR"
+  exec 8>>"$LOCK_DIR/activity.lock"
+  if ! flock -w 10 -x 8; then
+    failure_message="UPDATE WÄHREND EINER LAUFENDEN SICHTUNG NICHT ZULÄSSIG"
+    exit 1
+  fi
 fi
 
 CURRENT_ROOT="$(readlink -f "$RUNTIME_LINK" 2>/dev/null || true)"

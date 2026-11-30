@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 class ScanProcessError(RuntimeError):
@@ -69,6 +69,8 @@ def run_isolated_scan(
     *,
     timeout_seconds: float,
     command_timeout_seconds: float,
+    on_start: Callable[[subprocess.Popen[str]], None] | None = None,
+    pass_fds: tuple[int, ...] = (),
 ) -> Path:
     """Run one complete scan outside the web process and enforce its deadline."""
     environment = os.environ.copy()
@@ -81,7 +83,11 @@ def run_isolated_scan(
         text=True,
         start_new_session=True,
         env=environment,
+        # Inherited action locks stay held for as long as the worker lives.
+        pass_fds=pass_fds,
     )
+    if on_start is not None:
+        on_start(process)
     try:
         stdout, stderr = process.communicate(
             json.dumps(request, ensure_ascii=False),
@@ -112,7 +118,9 @@ def run_isolated_scan(
         raise ScanIdentityError(response)
     if process.returncode != 0 or not response.get("ok"):
         detail = str(response.get("error") or stderr.strip() or "Scanner-Worker fehlgeschlagen.")
-        raise ScanProcessError(detail)
+        error = ScanProcessError(detail)
+        error.recovery_status = response.get("recovery_status")
+        raise error
     result_dir = Path(str(response.get("result_dir", "")))
     if not result_dir.is_dir():
         raise ScanProcessError("Scanner-Worker meldete kein vollständiges Ergebnisverzeichnis.")

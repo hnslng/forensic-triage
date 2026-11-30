@@ -12,6 +12,8 @@ from collections import OrderedDict
 import shutil
 import sqlite3
 import threading
+import zipfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,8 @@ from .period import optional_bool, period_timezone_info, sqlite_optional_bool, v
 from .scan_quality import load_scan_quality, quality_fields, LABELS, INCOMPLETE_NOTICE, NO_INVENTORY
 from .scan_attempts import scan_attempts
 from . import metadata_analysis as analysis
+from .finalize import snapshot_is_sealed
+from .work_inventory import is_work_file
 from .period import require_iana_timezone, validate_period_submission
 
 
@@ -30,6 +34,7 @@ def _scan_summary(result_dir: Path) -> dict[str, Any]:
     return load_scan_quality(result_dir)
 
 
+EXPORT_TEMP = ".export-tmp"  # never a case: case names cannot start with a dot
 DECISIONS = {"open", "secure", "not_selected", "specialist_consulted", "specialist_not_consulted"}
 REASONS = {
     "no_indicators",
@@ -390,6 +395,13 @@ class CaseStore:
                 result["evidence_dir"] = None
         return result
 
+    def has_reservation(self, case_number: str, sighting_number: str) -> bool:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT details_json FROM audit_events JOIN cases ON cases.id=audit_events.case_id "
+                "WHERE cases.case_number=? AND event_type='sighting_reserved'", (safe_component(case_number),))
+            return any(json.loads(row["details_json"]).get("sighting_number") == sighting_number for row in rows)
+
     def scan_root(self, case_number: str, sighting_number: str) -> Path:
         return self.case_path(case_number) / "media" / safe_component(sighting_number) / "scans"
 
@@ -410,11 +422,15 @@ class CaseStore:
         if summary.get("scan_inventory_present") is False:
             raise ValueError("Kein auswertbares Dateiinventar erstellt.")
         selected_device = dict(device)
+        if summary.get("inventory_pipeline_version", 1) >= 2 and not snapshot_is_sealed(result_dir):
+            raise ValueError("Abschlussartefakte sind unvollständig oder verändert; Sichtung wird nicht registriert.")
         identity_path = result_dir / "identity.json"
         identity: dict[str, Any] | None = None
         if identity_path.is_file():
             identity = json.loads(identity_path.read_text(encoding="utf-8"))
-            if identity.get("status") != "confirmed" or not isinstance(identity.get("confirmed"), dict):
+            # A checkpoint-only confirmation is acceptable for an explicitly incomplete result.
+            accepted = {"confirmed", "confirmed_checkpoint"} if summary.get("scan_interruption") else {"confirmed"}
+            if identity.get("status") not in accepted or not isinstance(identity.get("confirmed"), dict):
                 raise ValueError("Datenträgeridentität nicht bestätigt; Sichtung wird nicht registriert.")
         elif require_confirmed_identity:
             raise ValueError("Datenträgeridentität nicht bestätigt; Sichtung wird nicht registriert.")
@@ -473,9 +489,10 @@ class CaseStore:
             media_id = int(cursor.lastrowid)
             connection.execute(
                 "INSERT INTO audit_events(case_id, media_id, occurred_at, event_type, operator, details_json) "
-                "VALUES (?, ?, ?, 'scan_completed', ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
-                    case_id, media_id, now, operator or None,
+                    case_id, media_id, now,
+                    "scan_interrupted" if summary.get("scan_interruption") else "scan_completed", operator or None,
                     json.dumps({
                         "scan_id": result_dir.name,
                         "sighting_number": sighting_number,
@@ -484,8 +501,9 @@ class CaseStore:
                         "inventory_complete": summary.get("scan_status") == "complete",
                         "scan_error_count": summary.get("scan_error_count"),
                         "affected_partitions": summary.get("scan_affected_partitions", []),
+                        **({"interruption": summary["scan_interruption"]} if summary.get("scan_interruption") else {}),
                         **({"identity": {
-                            "status": "confirmed",
+                            "status": identity.get("status"),
                             "strength": (identity.get("strength") or {}).get("level"),
                             "selected": {key: selected_device.get(key) for key in ("path", "vendor", "model", "serial", "size", "media_identity")},
                             "confirmed": {key: identity["confirmed"].get(key) for key in ("path", "vendor", "model", "serial", "size", "maj_min", "diskseq", "wwn", "by_id")},
@@ -1302,6 +1320,9 @@ class CaseStore:
                 report_lines.extend([NO_INVENTORY, row.get("scan_quality_message", ""), ""])
                 continue
             report_lines.extend(notice for notice in (row.get("scan_archive_notice"), row.get("scan_object_notice")) if notice)
+            if row.get("scan_interruption"):
+                report_lines.append(str(row.get("scan_quality_message", "")))
+                report_lines.append("Alle Zahlen, Kategorien, Treffer und Zeiträume beziehen sich nur auf diese Teilmenge.")
             if quality.get("scan_status") != "complete" and not is_phone:
                 report_lines.append("Sichtung unvollständig oder fehlgeschlagen. 0 Dateien belegt keinen leeren Datenträger.")
                 report_lines.append(INCOMPLETE_NOTICE)
@@ -1367,6 +1388,30 @@ class CaseStore:
         )
         self._write_manifest(case_dir)
 
+    @contextmanager
+    def case_zip(self, case_number: str):
+        """A complete case export as a temporary file on local disk."""
+        directory = self.root / EXPORT_TEMP
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor, name = tempfile.mkstemp(prefix="export-", suffix=".zip", dir=directory)
+        os.close(descriptor)
+        target = Path(name)
+        try:
+            with self._export_lock:
+                self.refresh_exports(case_number)
+                case_dir = self.case_path(case_number)
+                with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                    for path in sorted(self.exportable_files(case_dir)):
+                        archive.write(path, arcname=f"TRIAGE-{case_number}/{path.relative_to(case_dir)}")
+            yield target
+        finally:
+            target.unlink(missing_ok=True)
+
+    def remove_abandoned_exports(self) -> None:
+        """Only called at service start, when no export can be in progress."""
+        for path in (self.root / EXPORT_TEMP).glob("export-*.zip"):
+            path.unlink(missing_ok=True)
+
     def exportable_files(self, case_dir: Path):
         """Export only committed evaluations; exclude staging and symlinks."""
         with self._connect() as connection:
@@ -1387,7 +1432,7 @@ class CaseStore:
             if relative.parts[0] == "period-evaluations" and path.is_file():
                 if len(relative.parts) != 3 or path.suffix != ".sqlite3" or (relative.parts[1], path.stem) not in registered:
                     continue
-            if path.is_file():
+            if path.is_file() and not is_work_file(path):
                 yield path
 
     def _write_manifest(self, case_dir: Path) -> None:

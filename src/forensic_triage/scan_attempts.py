@@ -10,6 +10,11 @@ from .scan_quality import LABELS, NO_INVENTORY
 
 def failure_message(error: str) -> str:
     text = error.casefold()
+    # Messages of the recovery and layout checks are already written for operators.
+    if text.startswith(('kein datensatz', 'die medienidentität', 'die arbeitsdatenbank', 'weder partitionstabelle',
+                        'partitionstabelle', 'partitionsanalyse', 'widersprüchliche', 'dateisystem ',
+                        'dateisystemerkennung', 'sichtung durch')):
+        return error[:300]
     if 'mmls' in text:
         return 'Die Partitionsanalyse konnte nicht abgeschlossen werden.'
     if any(word in text for word in ('timeout', 'zeitlimit', 'timed out')):
@@ -48,7 +53,7 @@ def scan_attempts(audit, media) -> list[dict[str, Any]]:
             if key in device:
                 attempt[key] = device[key]
         if event['event_type'] == 'scan_failed':
-            attempt.update(scan_status='failed', error_details=re.sub(r'/mnt/forensic-triage-[A-Za-z0-9_-]+', '[temporärer Mountpunkt]', details.get('error', '')), scan_error_count=1,
+            attempt.update(scan_status='unknown' if details.get('scan_status') == 'unknown' else 'failed', error_details=re.sub(r'/mnt/forensic-triage-[A-Za-z0-9_-]+', '[temporärer Mountpunkt]', details.get('error', '')), scan_error_count=1,
                            scan_quality_message=failure_message(details.get('error', '')) + ' ' + NO_INVENTORY)
         attempt['scan_quality_label'] = LABELS[attempt['scan_status']]
     return list(attempts.values())

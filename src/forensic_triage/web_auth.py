@@ -116,6 +116,11 @@ class Credential:
     def configured(self) -> bool:
         return self._load() is not None
 
+    def fingerprint(self) -> str:
+        """Changes whenever a new passphrase is set."""
+        record = self._load() or {}
+        return f"{record.get('salt', '')}:{record.get('hash', '')}"
+
     def verify(self, passphrase: object) -> bool:
         record = self._load()
         text = passphrase if isinstance(passphrase, str) and len(passphrase) <= MAX_PASSPHRASE_LENGTH else ""
@@ -229,7 +234,20 @@ class LoginThrottle:
         self.clock = clock
         self._clients: dict[str, tuple[int, float]] = {}
         self._global: list[float] = []
+        self._in_flight: set[str] = set()
         self._lock = threading.Lock()
+
+    def begin(self, client: str) -> bool:
+        """Reserve the one running attempt of a client."""
+        with self._lock:
+            if client in self._in_flight:
+                return False
+            self._in_flight.add(client)
+            return True
+
+    def end(self, client: str) -> None:
+        with self._lock:
+            self._in_flight.discard(client)
 
     def retry_after(self, client: str) -> int:
         now = self.clock()

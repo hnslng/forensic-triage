@@ -16,11 +16,19 @@ from typing import Any
 
 from .device import ForeignMountError, IdentityInsufficientError, IdentityMismatchError
 from .scanner import scan
+from .recovery import OUTCOMES, recover
 from .iphone import scan_iphone
 from .android import scan_android
 
 
 def execute(request: dict[str, Any]) -> Path:
+    if request.get("scan_kind") == "recover":
+        # Local work only: reconstruct an interrupted sighting from its checkpoints.
+        result_dir = Path(request["result_dir"])
+        outcome = recover(result_dir, str(request.get("reason", "worker_failed")))
+        if outcome["status"] != "recovered":
+            raise RecoveryRefused(outcome["status"], OUTCOMES.get(outcome["status"], outcome["status"]))
+        return result_dir
     if request.get("scan_kind") == "iphone":
         return scan_iphone(request)
     if request.get("scan_kind") == "android":
@@ -41,7 +49,15 @@ def execute(request: dict[str, Any]) -> Path:
         crypto_rules=request.get("crypto_rules"),
         case_period=request.get("case_period"),
         expected_identity=expected_identity,
+        registration=request.get("registration"),
+        keep_work=request.get("registration") is not None,
     )
+
+
+class RecoveryRefused(RuntimeError):
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def main() -> None:
@@ -62,6 +78,9 @@ def main() -> None:
             "evidence_dir": getattr(exc, "result_dir", None),
         }, ensure_ascii=False), flush=True)
         raise SystemExit(3) from exc
+    except RecoveryRefused as exc:
+        print(json.dumps({"ok": False, "recovery_status": exc.status, "error": str(exc)}, ensure_ascii=False), flush=True)
+        raise SystemExit(4) from exc
     except subprocess.TimeoutExpired as exc:
         traceback.print_exc(file=sys.stderr)
         print(json.dumps({

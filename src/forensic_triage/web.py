@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import logging
 import math
@@ -14,16 +13,18 @@ import sqlite3
 from datetime import date
 from zoneinfo import available_timezones
 import shlex
+import shutil
 import subprocess
 import tempfile
+import signal
 import threading
 import time
-import zipfile
+from collections import Counter
 import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
@@ -33,13 +34,15 @@ from .crypto_rules import bundled_rules as bundled_crypto_rules, load_rules as l
 from . import diagnostics as diag
 from .browser_access import JSON, OCTET_STREAM, content_type, validate_content_type, validate_csrf, validate_host_and_origin
 from .web_auth import SESSION_COOKIE, Credential, LoginThrottle, SessionStore
+from .actions import ACTIVITY_LOCK, HeldLocks, case_lock_name, device_lock_name, file_is_locked, lock_directory
+from . import recovery
+from .work_inventory import WORK_NAME, ScanLock, discard_work_files
 from .device import SafetyError, identity_snapshot, identity_strength
-from http.cookies import CookieError, SimpleCookie
 from .period import validate_period_submission
 from .keywords import PROFILE_ID_PATTERN, list_profiles, load_profile, save_profile
 from .iphone import discover_iphones
 from .android import discover_androids
-from .scan_process import ScanIdentityError, ScanTimeoutError, run_isolated_scan
+from .scan_process import ScanIdentityError, ScanProcessError, ScanTimeoutError, run_isolated_scan
 from .settings import SettingsConflict, atomic_write, default_catalog, load_catalog, prepare_profiles, save_catalog
 
 
@@ -47,7 +50,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_WEB_ROOT = PROJECT_ROOT / "web"
 EVIDENCE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 OPERATOR_PATTERN = re.compile(r"^[^\x00-\x1f]{0,120}$")
-ACTIVE_DEVICES_LOCK = threading.Lock()
+# The one lock under which every conflicting action is checked and reserved.
+ACTIVE_DEVICES_LOCK = threading.RLock()
+EJECTING_DEVICES: set[str] = set()
+CASE_WORK: Counter[str] = Counter()  # case start, metadata evaluation, recovery
+SCAN_PROCESSES: dict[str, Any] = {}
+CANCELLED_SCANS: set[str] = set()
+ACTIVE_SIGHTINGS: set[tuple[str, str]] = set()  # (case key, sighting) handled by a running request
+OWNED_GUARDS: set[str] = set()  # update guard files this process currently holds itself
+STALE_GUARD_SECONDS = 30.0
 ACTIVE_DEVICES: set[str] = set()
 ACTIVE_SCAN_CASES: dict[str, str] = {}
 DELETING_CASES: set[str] = set()
@@ -71,7 +82,6 @@ POWER_STATUS_LOCK = threading.Lock()
 LAST_POWER_STATUS: dict[str, Any] = {}
 LAST_POWER_STATUS_AT = 0.0
 LAST_LOGGED_POWER_STATE = ""
-POWER_ACTION_LOCK = threading.Lock()
 POWER_ACTION_REQUESTED = ""
 DEVICE_STATE_LOCK = threading.Lock()
 LAST_DEVICE_STATES: dict[str, dict[str, Any]] = {}
@@ -85,6 +95,7 @@ JSON_ROUTE_FIELDS: dict[str, set[str]] = {
     "/api/profiles": {"id", "name", "keywords"},
     "/api/cases/start": {"case_number", "operator", "date_from", "date_to", "date_warning_acknowledged"},
     "/api/cases/stop": set(),
+    "/api/scans/cancel": {"device_path"},
     "/api/updates/check": set(),
     "/api/updates/install": {"confirmation"},
     "/api/system/power": {"action", "confirmation"},
@@ -378,6 +389,7 @@ def discover_media_devices() -> list[dict[str, Any]]:
 
             descriptor = json.dumps([device["serial"], device["vendor"], device["model"],
                                      device["size"], volumes(node)], sort_keys=True)
+            device.pop("kernel_instance", None)
             try:
                 # Kernel disk sequence changes on reconnect, even if a swap falls
                 # between polls. Boot ID prevents reuse after a system reboot.
@@ -386,6 +398,7 @@ def discover_media_devices() -> list[dict[str, Any]]:
                 if not sequence.isdecimal() or not boot:
                     raise ValueError("kernel connection identity unavailable")
                 identity = "kernel:" + hashlib.sha256(f"{boot}:{sequence}:{descriptor}".encode()).hexdigest()
+                device["kernel_instance"] = f"{boot}:{sequence}"
             except (OSError, ValueError):
                 previous = MEDIA_CONNECTIONS.get(path)
                 identity = previous[1] if previous and previous[0] == descriptor else "session:" + uuid.uuid4().hex
@@ -500,7 +513,7 @@ def case_key(case_number: str) -> str:
 def claim_device(path: str, case_number: str = "") -> bool:
     key = case_key(case_number)
     with ACTIVE_DEVICES_LOCK:
-        if path in ACTIVE_DEVICES or (key and key in DELETING_CASES):
+        if path in ACTIVE_DEVICES or path in EJECTING_DEVICES or (key and key in DELETING_CASES):
             return False
         ACTIVE_DEVICES.add(path)
         ACTIVE_SCAN_CASES[path] = key
@@ -519,6 +532,8 @@ def begin_case_deletion(case_number: str) -> str:
     with ACTIVE_DEVICES_LOCK:
         if key in ACTIVE_SCAN_CASES.values():
             return "Aktion während laufender Sichtung nicht zulässig."
+        if CASE_WORK[key] > 0:
+            return "Dieser Fall wird gerade ausgewertet oder wiederhergestellt."
         if key in DELETING_CASES:
             return "Diese Fallentfernung läuft bereits."
         DELETING_CASES.add(key)
@@ -550,6 +565,257 @@ def clear_absent_quarantines(devices: list[dict[str, Any]]) -> None:
     present = {str(device.get("path", "")) for device in devices}
     with ACTIVE_DEVICES_LOCK:
         QUARANTINED_DEVICES.intersection_update(present)
+
+
+# ---------------------------------------------------------------------------
+# Action coordination: check and reservation happen atomically under
+# ACTIVE_DEVICES_LOCK; file locks extend each reservation across processes.
+# ---------------------------------------------------------------------------
+
+def _locks(server: Any) -> HeldLocks:
+    return HeldLocks(lock_directory(server.update_guard_file))
+
+
+def _power_marker(server: Any) -> Path:
+    return lock_directory(server.update_guard_file) / "power-requested"
+
+
+def power_requested(server: Any) -> bool:
+    return bool(POWER_ACTION_REQUESTED) or _power_marker(server).exists()
+
+
+def update_guard_active(server: Any) -> bool:
+    """The guard blocks work while an installation is pending; abandoned guards expire."""
+    guard = server.update_guard_file
+    try:
+        age = time.time() - guard.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    if str(guard) in OWNED_GUARDS or age < STALE_GUARD_SECONDS:
+        return True
+    updater_lock = Path(os.environ.get("FORENSIC_TRIAGE_UPDATE_LOCK_FILE", "/run/forensic-triage-update.lock"))
+    states = update_job_states()
+    if states.get("install") or states.get("offline") or file_is_locked(updater_lock):
+        return True
+    logging.warning("removing abandoned update guard %s", guard)
+    guard.unlink(missing_ok=True)
+    return False
+
+
+class Reservation:
+    def __init__(self, locks: HeldLocks, undo: Callable[[], None]) -> None:
+        self.locks, self._undo = locks, undo
+
+    @property
+    def descriptors(self) -> tuple[int, ...]:
+        return tuple(self.locks.descriptors)
+
+    def release(self) -> None:
+        if self._undo is not None:
+            undo, self._undo = self._undo, None
+            undo()
+            self.locks.release()
+
+
+def _system_refusal(server: Any) -> str:
+    if power_requested(server):
+        return "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"
+    if update_guard_active(server):
+        return "AKTION WÄHREND EINER UPDATE-INSTALLATION GESPERRT"
+    return ""
+
+
+def reserve_scan(server: Any, path: str, case_number: str) -> tuple[Reservation | None, str]:
+    busy = "Dieser Datenträger wird bereits gesichtet oder der Fall wird gerade entfernt."
+    with ACTIVE_DEVICES_LOCK:
+        refusal = _system_refusal(server)
+        if refusal:
+            return None, refusal
+        if path in QUARANTINED_DEVICES:
+            return None, "Datenträger ist nach einem Zeitlimit gesperrt. Medium abziehen und neu verbinden."
+        locks = _locks(server)
+        if not locks.acquire(ACTIVITY_LOCK, shared=True):
+            return None, "AKTION WÄHREND EINER SYSTEMAKTION ODER EINES UPDATES GESPERRT"
+        if not (locks.acquire(device_lock_name(path), shared=False)
+                and locks.acquire(case_lock_name(case_key(case_number)), shared=True)
+                and claim_device(path, case_number)):
+            locks.release()
+            return None, busy
+        return Reservation(locks, lambda: release_device(path)), ""
+
+
+def reserve_eject(server: Any, path: str) -> tuple[Reservation | None, str]:
+    with ACTIVE_DEVICES_LOCK:
+        if power_requested(server):
+            return None, "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"
+        locks = _locks(server)
+        if path in ACTIVE_DEVICES or path in EJECTING_DEVICES or not (
+                locks.acquire(ACTIVITY_LOCK, shared=True) and locks.acquire(device_lock_name(path), shared=False)):
+            locks.release()
+            return None, "Scan läuft noch; Datenträger nicht abziehen."
+        EJECTING_DEVICES.add(path)
+
+        def undo() -> None:
+            with ACTIVE_DEVICES_LOCK:
+                EJECTING_DEVICES.discard(path)
+        return Reservation(locks, undo), ""
+
+
+def reserve_case_work(server: Any, case_number: str) -> tuple[Reservation | None, str]:
+    key = case_key(case_number)
+    with ACTIVE_DEVICES_LOCK:
+        refusal = _system_refusal(server)
+        if refusal:
+            return None, refusal
+        if key in DELETING_CASES:
+            return None, "Dieser Fall wird gerade entfernt."
+        locks = _locks(server)
+        if not (locks.acquire(ACTIVITY_LOCK, shared=True) and locks.acquire(case_lock_name(key), shared=True)):
+            locks.release()
+            return None, "Dieser Fall oder das System ist gerade gesperrt."
+        CASE_WORK[key] += 1
+
+        def undo() -> None:
+            with ACTIVE_DEVICES_LOCK:
+                CASE_WORK[key] -= 1
+                if CASE_WORK[key] <= 0:
+                    del CASE_WORK[key]
+        return Reservation(locks, undo), ""
+
+
+def exclusive_refusal(server: Any, *, power: bool) -> str:
+    """Why an update installation or a power action must not start now.
+
+    Must be called under ACTIVE_DEVICES_LOCK, together with claiming the action.
+    """
+    if power_requested(server):
+        return "SYSTEMAKTION WURDE BEREITS ANGEFORDERT" if power else "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"
+    if active_device_paths():
+        return "SYSTEMAKTION WÄHREND EINES SCANS GESPERRT" if power else "UPDATE WÄHREND EINES SCANS GESPERRT"
+    if active_case_session():
+        return "FALL ZUERST BEENDEN" if power else "FALL ZUERST BEENDEN, DANN UPDATE INSTALLIEREN"
+    if EJECTING_DEVICES or CASE_WORK or DELETING_CASES:
+        return "AKTION WÄHREND LAUFENDER FALL- ODER DATENTRÄGERARBEIT GESPERRT"
+    if update_guard_active(server):
+        return ("SYSTEMAKTION WÄHREND EINES UPDATES GESPERRT" if power
+                else "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT")
+    jobs = update_job_states()
+    if (any(jobs.values()) if power else jobs.get("install") or jobs.get("offline") or jobs.get("check")):
+        return "SYSTEMAKTION WÄHREND EINES UPDATES GESPERRT" if power else "EINE UPDATE-AKTION LÄUFT BEREITS"
+    with _locks(server) as locks:
+        # Fails while any scan worker lives, even one that outlived an earlier web service.
+        if not locks.acquire(ACTIVITY_LOCK, shared=False):
+            return "SYSTEMAKTION WÄHREND EINES SCANS GESPERRT" if power else "UPDATE WÄHREND EINES SCANS GESPERRT"
+    return ""
+
+
+def claim_update_guard(server: Any) -> str:
+    """Atomically reserve the system for an update installation."""
+    with ACTIVE_DEVICES_LOCK:
+        refusal = exclusive_refusal(server, power=False)
+        if refusal:
+            return refusal
+        server.update_guard_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        try:
+            os.close(os.open(server.update_guard_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            return "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT"
+        OWNED_GUARDS.add(str(server.update_guard_file))
+    return ""
+
+
+def cancel_scan(path: str) -> bool:
+    with ACTIVE_DEVICES_LOCK:
+        process = SCAN_PROCESSES.get(path)
+        if process is None or process.poll() is not None:
+            return False
+        CANCELLED_SCANS.add(path)
+
+    def stop() -> None:
+        for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
+            if process.poll() is not None:
+                return
+            try:
+                os.killpg(process.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                return
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline and process.poll() is None:
+                time.sleep(0.05)
+
+    threading.Thread(target=stop, daemon=True).start()
+    return True
+
+
+def recover_sighting(server: Any, case_number: str, sighting_number: str, operator: str, result_dir: Path,
+                     reason: str, *, audit_failure: bool = False) -> tuple[dict[str, Any] | None, str]:
+    """Reconstruct and register one interrupted sighting; return (record, status).
+
+    ``audit_failure`` records unusable results; a running scan request does that itself.
+    """
+    try:
+        # A separate process keeps memory use of large reconstructions out of the web service.
+        run_isolated_scan({"scan_kind": "recover", "result_dir": str(result_dir), "reason": reason},
+                          timeout_seconds=server.recovery_timeout_seconds,
+                          command_timeout_seconds=server.command_timeout_seconds)
+        record = recovery.register(server.case_store, result_dir)
+    except ScanProcessError as exc:
+        status = getattr(exc, "recovery_status", None) or "failed"
+        logging.warning("recovery of %s: %s (%s)", result_dir, status, exc)
+        if audit_failure and status in {"empty", "refused", "damaged"}:
+            server.case_store.record_scan_failure(
+                case_number, sighting_number, operator, "", recovery.OUTCOMES[status],
+                details={"scan_status": "unknown" if status == "damaged" else "failed",
+                         "recovery_status": status, "interruption_reason": reason})
+        return None, status
+    except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+        logging.exception("recovered sighting could not be registered: %s", result_dir)
+        return None, f"failed: {exc}"[:200]
+    diag.event("SCAN", f"Teilinventar wiederhergestellt: {sighting_number}", {
+        "case": case_number, "reason": reason,
+        "files": record.get("summary", {}).get("file_count"),
+    }, level="warning")
+    return record, "recovered"
+
+
+def recover_pending_sightings(server: Any) -> int:
+    """Handle all work inventories left behind; return how many have to be retried."""
+    retry = 0
+    for result_dir in recovery.pending(server.case_store.root):
+        case_number, sighting_number = result_dir.parents[3].name, result_dir.parents[1].name
+        with ACTIVE_DEVICES_LOCK:
+            if (case_key(case_number), sighting_number) in ACTIVE_SIGHTINGS:
+                continue  # its own scan request handles it
+        reservation, _refusal = reserve_case_work(server, case_number)
+        if reservation is None:
+            retry += 1
+            continue
+        try:
+            if server.case_store.case_detail(case_number) is None:
+                continue
+            if any(item.get("scan_id") == result_dir.name
+                   for item in server.case_store.case_detail(case_number)["media"]):
+                discard_work_files(result_dir)  # registered; only the cleanup was missed
+                continue
+            lock = ScanLock(result_dir)
+            if not lock.acquire():
+                retry += 1  # its worker is still alive
+                continue
+            lock.release()
+            recover_sighting(server, case_number, sighting_number, "", result_dir, "service_restart",
+                             audit_failure=True)
+        except Exception:
+            logging.exception("recovery failed for %s", result_dir)
+        finally:
+            reservation.release()
+    return retry
+
+
+def recovery_loop(server: Any, pause: float = 60.0) -> None:
+    while recover_pending_sightings(server):
+        time.sleep(pause)
 
 
 def active_case_session() -> dict[str, str] | None:
@@ -611,10 +877,12 @@ def update_job_states() -> dict[str, bool]:
     for action in ("check", "install", "offline"):
         try:
             completed = subprocess.run(
-                ["/usr/bin/systemctl", "is-active", "--quiet", f"forensic-triage-update@{action}.service"],
-                check=False, capture_output=True, timeout=2,
+                ["/usr/bin/systemctl", "is-active", f"forensic-triage-update@{action}.service"],
+                check=False, capture_output=True, text=True, timeout=2,
             )
-            states[action] = completed.returncode == 0
+            # A running oneshot unit reports "activating", which is-active counts as inactive.
+            states[action] = (completed.returncode == 0
+                              or str(getattr(completed, "stdout", "") or "").strip() in {"activating", "reloading"})
         except (OSError, subprocess.SubprocessError):
             states[action] = False
     return states
@@ -645,6 +913,7 @@ def latest_result(results_root: Path) -> dict[str, Any] | None:
 
 class TriageHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64
 
     def __init__(
         self,
@@ -710,6 +979,9 @@ class TriageHTTPServer(ThreadingHTTPServer):
             absolute_seconds=_env_float("FORENSIC_TRIAGE_SESSION_MAX_SECONDS", 12 * 3600.0),
         )
         self.login_throttle = LoginThrottle()
+        # scrypt needs 16 MB per attempt; never run more than two at once.
+        self.login_slots = threading.BoundedSemaphore(2)
+        self.recovery_timeout_seconds = _env_float("FORENSIC_TRIAGE_RECOVERY_TIMEOUT_SECONDS", 900.0)
         self.case_store = CaseStore(casefiles_root)
         self.scan_timeout_seconds = scan_timeout_seconds
         self.command_timeout_seconds = command_timeout_seconds
@@ -717,6 +989,7 @@ class TriageHTTPServer(ThreadingHTTPServer):
 
 class TriageHandler(BaseHTTPRequestHandler):
     server: TriageHTTPServer
+    timeout = 60  # a silent connection must not occupy a thread for ever
 
     def log_message(self, format: str, *args: object) -> None:
         # Plain request lines are deliberately excluded from the diagnostics
@@ -763,22 +1036,17 @@ class TriageHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.NOT_FOUND, {"error": "Fallakte nicht gefunden."})
             return
         safe_case = str(detail["case"]["case_number"])
-        with self.server.case_store._export_lock:
-            self.server.case_store.refresh_exports(safe_case)
-            case_dir = self.server.case_store.case_path(safe_case)
-            buffer = io.BytesIO()
-            with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for path in sorted(item for item in self.server.case_store.exportable_files(case_dir)):
-                    archive.write(path, arcname=f"TRIAGE-{safe_case}/{path.relative_to(case_dir)}")
-        body = buffer.getvalue()
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="TRIAGE-{safe_case}.zip"')
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self._security_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        # Built on local disk, never completely in memory; incomplete files are removed.
+        with self.server.case_store.case_zip(safe_case) as archive:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="TRIAGE-{safe_case}.zip"')
+            self.send_header("Content-Length", str(archive.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers()
+            self.end_headers()
+            with archive.open("rb") as stream:
+                shutil.copyfileobj(stream, self.wfile, 1024 * 1024)
 
     def _case_pdf(self, case_number: str) -> None:
         detail = self.server.case_store.case_detail(case_number)
@@ -815,9 +1083,16 @@ class TriageHandler(BaseHTTPRequestHandler):
                 expected = {"operator", "date_from", "date_to", "timezone", "date_warning_acknowledged"}
                 if set(payload) - expected:
                     raise ValueError("Unzulässige Auswertungsfelder; keine lokalen Pfade erlaubt.")
-                result = self.server.case_store.create_period_evaluation(match[1], int(match[2]),
-                    payload.get("operator"), payload.get("date_from"), payload.get("date_to"), payload.get("timezone"),
-                    date_warning_acknowledged=payload.get("date_warning_acknowledged") is True)
+                reservation, refusal = reserve_case_work(self.server, match[1])
+                if reservation is None:
+                    self._json(HTTPStatus.CONFLICT, {"error": refusal})
+                    return True
+                try:
+                    result = self.server.case_store.create_period_evaluation(match[1], int(match[2]),
+                        payload.get("operator"), payload.get("date_from"), payload.get("date_to"), payload.get("timezone"),
+                        date_warning_acknowledged=payload.get("date_warning_acknowledged") is True)
+                finally:
+                    reservation.release()
                 self._json(HTTPStatus.CREATED, result)
             elif match:
                 self._json(HTTPStatus.OK, {"evaluations": self.server.case_store.list_period_evaluations(int(match[2]), match[1])})
@@ -849,16 +1124,13 @@ class TriageHandler(BaseHTTPRequestHandler):
         return peer
 
     def _cookie_token(self) -> str | None:
-        raw = self.headers.get("Cookie")
-        if not raw:
-            return None
-        try:
-            cookie = SimpleCookie()
-            cookie.load(raw)
-        except CookieError:
-            return None
-        morsel = cookie.get(SESSION_COOKIE)
-        return morsel.value if morsel else None
+        # Only our own cookie is parsed: a malformed foreign cookie of the same
+        # host must not make the browser's whole header unreadable.
+        for part in str(self.headers.get("Cookie") or "").split(";"):
+            name, separator, value = part.strip().partition("=")
+            if separator and name == SESSION_COOKIE:
+                return value.strip().strip('"') or None
+        return None
 
     def _deny(self, status: HTTPStatus, message: str, **extra: Any) -> bool:
         self.close_connection = True
@@ -889,6 +1161,9 @@ class TriageHandler(BaseHTTPRequestHandler):
         # Only requests made while a person is operating the dashboard extend the
         # session; the automatic status polling must not keep it open forever.
         session, state = self.server.sessions.get(token, touch=self.headers.get("X-Triage-Activity") == "1")
+        if session is not None and session.meta.get("credential") != self.server.credential.fingerprint():
+            self.server.sessions.revoke(token)  # the passphrase was changed on the device
+            session, state = None, "expired"
         if session is None:
             message = ("Sitzung abgelaufen. Bitte erneut entsperren." if state == "expired"
                        else "TRIAGE//BOX ist gesperrt. Bitte entsperren.")
@@ -912,7 +1187,11 @@ class TriageHandler(BaseHTTPRequestHandler):
         return f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
 
     def _get_auth_status(self) -> None:
-        session, state = self.server.sessions.get(self._cookie_token(), touch=False)
+        token = self._cookie_token()
+        session, state = self.server.sessions.get(token, touch=False)
+        if session is not None and session.meta.get("credential") != self.server.credential.fingerprint():
+            self.server.sessions.revoke(token)
+            session, state = None, "expired"
         payload: dict[str, Any] = {"configured": self.server.credential.configured(),
                                    "authenticated": session is not None, "state": state}
         if session is not None:
@@ -935,17 +1214,39 @@ class TriageHandler(BaseHTTPRequestHandler):
         if not self.server.credential.configured():
             self.server.credential.verify("")  # uniform timing
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {
-                "error": "Web-Entsperrung ist nicht eingerichtet. Am Gerät 'sudo forensic-triage-web-passphrase' ausführen.",
+                "error": "Web-Entsperrung ist nicht eingerichtet. Am Gerät "
+                         "'sudo /opt/triagebox-current/.venv/bin/forensic-triage-web-passphrase' ausführen.",
                 "configured": False})
             return
-        if not self.server.credential.verify(payload.get("passphrase")):
-            delay = self.server.login_throttle.failure(client)
-            diag.event("SYSTEM", "Web-Entsperrung fehlgeschlagen", {"client": client}, level="warning")
-            self._json(HTTPStatus.UNAUTHORIZED, {"error": "Entsperrung fehlgeschlagen.", "retry_after": delay},
-                       {"Retry-After": str(delay)} if delay else None)
+        # Check, derivation and booking of one attempt are atomic per client.
+        if not self.server.login_throttle.begin(client):
+            self._json(HTTPStatus.TOO_MANY_REQUESTS,
+                       {"error": "Ein Entsperrversuch läuft bereits. Erneut versuchen.", "retry_after": 1},
+                       {"Retry-After": "1"})
             return
-        self.server.login_throttle.success(client)
+        try:
+            wait = self.server.login_throttle.retry_after(client)
+            if wait or not self.server.login_slots.acquire(timeout=10):
+                self._json(HTTPStatus.TOO_MANY_REQUESTS,
+                           {"error": "Zu viele Entsperrversuche. Erneut versuchen.", "retry_after": wait or 1},
+                           {"Retry-After": str(wait or 1)})
+                return
+            try:
+                fingerprint = self.server.credential.fingerprint()
+                accepted = self.server.credential.verify(payload.get("passphrase"))
+            finally:
+                self.server.login_slots.release()
+            if not accepted:
+                delay = self.server.login_throttle.failure(client)
+                diag.event("SYSTEM", "Web-Entsperrung fehlgeschlagen", {"client": client}, level="warning")
+                self._json(HTTPStatus.UNAUTHORIZED, {"error": "Entsperrung fehlgeschlagen.", "retry_after": delay},
+                           {"Retry-After": str(delay)} if delay else None)
+                return
+            self.server.login_throttle.success(client)
+        finally:
+            self.server.login_throttle.end(client)
         token, session = self.server.sessions.create(client)
+        session.meta["credential"] = fingerprint
         diag.event("SYSTEM", "Web-Oberfläche entsperrt", {"client": client})
         self._json(HTTPStatus.OK, {"authenticated": True, "csrf_token": session.csrf,
                                    "expires_in": self.server.sessions.remaining(session)},
@@ -1191,6 +1492,9 @@ class TriageHandler(BaseHTTPRequestHandler):
         if route == "/api/scans":
             self._post_scan()
             return
+        if route == "/api/scans/cancel":
+            self._post_scan_cancel()
+            return
         if route == "/api/devices/eject":
             self._post_eject()
             return
@@ -1316,8 +1620,15 @@ class TriageHandler(BaseHTTPRequestHandler):
                 if case_deletion_running(case_number):
                     self._json(HTTPStatus.CONFLICT, {"error": "Dieser Fall wird gerade entfernt."})
                     return
-                result = self.server.case_store.start_case(case_number, operator, date_from, date_to)
-                set_active_case_session(result["case"]["case_number"], operator)
+                reservation, refusal = reserve_case_work(self.server, case_number)
+                if reservation is None:
+                    self._json(HTTPStatus.CONFLICT, {"error": refusal})
+                    return
+                try:
+                    result = self.server.case_store.start_case(case_number, operator, date_from, date_to)
+                    set_active_case_session(result["case"]["case_number"], operator)
+                finally:
+                    reservation.release()
             self._json(HTTPStatus.OK, result)
         except ValueError as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -1328,10 +1639,11 @@ class TriageHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
-        if active_device_paths():
-            self._json(HTTPStatus.CONFLICT, {"error": "Ein Scan läuft noch."})
-            return
-        clear_active_case_session()
+        with ACTIVE_DEVICES_LOCK:
+            if active_device_paths():
+                self._json(HTTPStatus.CONFLICT, {"error": "Ein Scan läuft noch."})
+                return
+            clear_active_case_session()
         self._json(HTTPStatus.OK, {"active_case": None})
 
     def _post_power(self) -> None:
@@ -1349,20 +1661,16 @@ class TriageHandler(BaseHTTPRequestHandler):
             # The dashboard asks twice; a direct API call must confirm explicitly too.
             self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION NICHT AUSDRÜCKLICH BESTÄTIGT"})
             return
-        if active_device_paths():
-            self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION WÄHREND EINES SCANS GESPERRT"})
+        with ACTIVE_DEVICES_LOCK:
+            refusal = exclusive_refusal(self.server, power=True)
+            if not refusal:
+                POWER_ACTION_REQUESTED = action
+                marker = _power_marker(self.server)
+                marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                marker.write_text(action + "\n", encoding="utf-8")
+        if refusal:
+            self._json(HTTPStatus.CONFLICT, {"error": refusal})
             return
-        if active_case_session():
-            self._json(HTTPStatus.CONFLICT, {"error": "FALL ZUERST BEENDEN"})
-            return
-        if self.server.update_guard_file.exists() or any(update_job_states().values()):
-            self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION WÄHREND EINES UPDATES GESPERRT"})
-            return
-        with POWER_ACTION_LOCK:
-            if POWER_ACTION_REQUESTED:
-                self._json(HTTPStatus.CONFLICT, {"error": "SYSTEMAKTION WURDE BEREITS ANGEFORDERT"})
-                return
-            POWER_ACTION_REQUESTED = action
         try:
             # The transient root unit survives the web process and gives the
             # accepted response time to reach the browser before shutdown.
@@ -1377,8 +1685,9 @@ class TriageHandler(BaseHTTPRequestHandler):
             logging.warning("operator requested system power action: %s", action)
             self._json(HTTPStatus.ACCEPTED, {"action": action, "scheduled_in_seconds": 3})
         except (OSError, subprocess.SubprocessError) as exc:
-            with POWER_ACTION_LOCK:
+            with ACTIVE_DEVICES_LOCK:
                 POWER_ACTION_REQUESTED = ""
+                _power_marker(self.server).unlink(missing_ok=True)
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"SYSTEMAKTION NICHT VERFÜGBAR: {exc}"})
 
     def _post_update(self, action: str) -> None:
@@ -1392,25 +1701,22 @@ class TriageHandler(BaseHTTPRequestHandler):
             if payload.get("confirmation") != "install":
                 self._json(HTTPStatus.CONFLICT, {"error": "UPDATE-INSTALLATION NICHT AUSDRÜCKLICH BESTÄTIGT"})
                 return
-            if POWER_ACTION_REQUESTED:
-                self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
-                return
-            if active_device_paths():
-                self._json(HTTPStatus.CONFLICT, {"error": "UPDATE WÄHREND EINES SCANS GESPERRT"})
-                return
-            if active_case_session():
-                self._json(HTTPStatus.CONFLICT, {"error": "FALL ZUERST BEENDEN, DANN UPDATE INSTALLIEREN"})
-                return
             try:
-                self.server.update_guard_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                descriptor = os.open(self.server.update_guard_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                os.close(descriptor)
-                guard_claimed = True
-            except FileExistsError:
-                self._json(HTTPStatus.CONFLICT, {"error": "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT"})
-                return
+                refusal = claim_update_guard(self.server)
             except OSError as exc:
                 self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-SPERRE NICHT VERFÜGBAR: {exc}"})
+                return
+            if refusal:
+                self._json(HTTPStatus.CONFLICT, {"error": refusal})
+                return
+            guard_claimed = True
+        else:
+            with ACTIVE_DEVICES_LOCK:
+                jobs = update_job_states()
+                refusal = _system_refusal(self.server) or (
+                    "EINE UPDATE-AKTION LÄUFT BEREITS" if jobs.get("install") or jobs.get("offline") else "")
+            if refusal:
+                self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
         try:
             subprocess.run(
@@ -1427,41 +1733,25 @@ class TriageHandler(BaseHTTPRequestHandler):
             if guard_claimed:
                 self.server.update_guard_file.unlink(missing_ok=True)
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"})
+        finally:
+            if guard_claimed:
+                OWNED_GUARDS.discard(str(self.server.update_guard_file))  # now held by the updater
 
     def _post_offline_update(self) -> None:
         if self.headers.get("X-Triage-Confirm") != OFFLINE_UPDATE_CONFIRMATION:
             self.close_connection = True
             self._json(HTTPStatus.CONFLICT, {"error": "OFFLINE-UPDATE NICHT AUSDRÜCKLICH BESTÄTIGT"})
             return
-        if POWER_ACTION_REQUESTED:
-            self.close_connection = True
-            self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
-            return
-        if active_device_paths():
-            self.close_connection = True
-            self._json(HTTPStatus.CONFLICT, {"error": "UPDATE WÄHREND EINES SCANS GESPERRT"})
-            return
-        if active_case_session():
-            self.close_connection = True
-            self._json(HTTPStatus.CONFLICT, {"error": "FALL ZUERST BEENDEN, DANN UPDATE INSTALLIEREN"})
-            return
-        if any(update_job_states().values()):
-            self.close_connection = True
-            self._json(HTTPStatus.CONFLICT, {"error": "EINE UPDATE-AKTION LÄUFT BEREITS"})
-            return
         temporary: Path | None = None
         worker_started = False
         guard_claimed = False
         try:
-            try:
-                self.server.update_guard_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                descriptor = os.open(self.server.update_guard_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                os.close(descriptor)
-                guard_claimed = True
-            except FileExistsError:
+            refusal = claim_update_guard(self.server)
+            if refusal:
                 self.close_connection = True
-                self._json(HTTPStatus.CONFLICT, {"error": "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT"})
+                self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
+            guard_claimed = True
             length = self._content_length(self.server.offline_update_max_bytes)
             if not 1 <= length <= self.server.offline_update_max_bytes:
                 self.close_connection = True
@@ -1506,8 +1796,10 @@ class TriageHandler(BaseHTTPRequestHandler):
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-            if guard_claimed and not worker_started:
-                self.server.update_guard_file.unlink(missing_ok=True)
+            if guard_claimed:
+                if not worker_started:
+                    self.server.update_guard_file.unlink(missing_ok=True)
+                OWNED_GUARDS.discard(str(self.server.update_guard_file))
 
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._guard("DELETE"):
@@ -1518,6 +1810,7 @@ class TriageHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         reserved = ""
+        locks = _locks(self.server)
         try:
             payload = self._read_payload()
             case_number = case_match.group(1)
@@ -1534,11 +1827,15 @@ class TriageHandler(BaseHTTPRequestHandler):
                 if active and case_key(str(active.get("case_number", ""))) == case_key(canonical):
                     self._json(HTTPStatus.CONFLICT, {"error": "Aktiver Fall kann nicht entfernt werden. Fall zuerst beenden."})
                     return
-                refusal = begin_case_deletion(canonical)
+                with ACTIVE_DEVICES_LOCK:
+                    refusal = _system_refusal(self.server) or begin_case_deletion(canonical)
             if refusal:
                 self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
             reserved = canonical
+            if not locks.acquire(case_lock_name(case_key(canonical)), shared=False):
+                self._json(HTTPStatus.CONFLICT, {"error": "Aktion während laufender Sichtung nicht zulässig."})
+                return
             result = self.server.case_store.archive_case(canonical)
             self._json(HTTPStatus.OK, result)
         except KeyError as exc:
@@ -1546,6 +1843,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         finally:
+            locks.release()
             if reserved:
                 end_case_deletion(reserved)
 
@@ -1572,8 +1870,15 @@ class TriageHandler(BaseHTTPRequestHandler):
             if not _device_ejectable(device):
                 self._json(HTTPStatus.CONFLICT, {"error": "Datenträger ist noch eingebunden oder nicht auswerfbar."})
                 return
-            run_command(["sync"])
-            run_command(["/usr/bin/eject", path], capture_output=True)
+            reservation, refusal = reserve_eject(self.server, path)
+            if reservation is None:
+                self._json(HTTPStatus.CONFLICT, {"error": refusal})
+                return
+            try:
+                run_command(["sync"])
+                run_command(["/usr/bin/eject", path], capture_output=True)
+            finally:
+                reservation.release()
             self._json(HTTPStatus.OK, {
                 "device_path": path,
                 "media_type": device.get("media_type", "usb"),
@@ -1646,12 +1951,25 @@ class TriageHandler(BaseHTTPRequestHandler):
             return DECISION_FIELDS
         return JSON_ROUTE_FIELDS.get(route)
 
+    def _post_scan_cancel(self) -> None:
+        try:
+            payload = self._read_payload()
+        except (ValueError, json.JSONDecodeError, RecursionError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        path = str(payload.get("device_path", ""))
+        if not cancel_scan(path):
+            self._json(HTTPStatus.CONFLICT, {"error": "Für diesen Datenträger läuft keine abbrechbare Sichtung."})
+            return
+        diag.event("SCAN", "Sichtung wird abgebrochen", {"device": path}, level="warning")
+        self._json(HTTPStatus.ACCEPTED, {"device_path": path, "cancelling": True})
+
     def _post_scan(self) -> None:
-        if POWER_ACTION_REQUESTED:
+        if power_requested(self.server):
             self.close_connection = True
             self._json(HTTPStatus.CONFLICT, {"error": "AKTION WÄHREND EINER SYSTEMAKTION NICHT ZULÄSSIG"})
             return
-        if self.server.update_guard_file.exists():
+        if update_guard_active(self.server):
             self.close_connection = True
             self._json(HTTPStatus.CONFLICT, {"error": "SCANSTART WÄHREND EINER UPDATE-INSTALLATION GESPERRT"})
             return
@@ -1770,6 +2088,9 @@ class TriageHandler(BaseHTTPRequestHandler):
             if device.get("media_type") != "optical":
                 discovered["serial"] = device.get("serial", "")
             drift = [key for key, value in discovered.items() if expected_identity.get(key) != value]
+            instance = f"{expected_identity.get('boot_id')}:{expected_identity.get('diskseq')}"
+            if device.get("kernel_instance") and device["kernel_instance"] != instance:
+                drift.append("diskseq")  # reconnected between the listing and this snapshot
             if drift:
                 self._json(HTTPStatus.CONFLICT, {"error": "Datenträgeridentität hat sich geändert. Medienliste neu laden.",
                                                  "identity_changed": True, "fields": drift})
@@ -1777,12 +2098,38 @@ class TriageHandler(BaseHTTPRequestHandler):
             if identity_strength(expected_identity)["level"] == "insufficient":
                 self._json(HTTPStatus.CONFLICT, {"error": "Medienidentität nicht ausreichend bestimmbar. Keine Inhaltsanalyse durchgeführt."})
                 return
-        if not claim_device(device_path, case_number):
-            self._json(HTTPStatus.CONFLICT, {"error": "Dieser Datenträger wird bereits gesichtet oder der Fall wird gerade entfernt."})
+        reservation, refusal = reserve_scan(self.server, device_path, case_number)
+        if reservation is None:
+            self._json(HTTPStatus.CONFLICT, {"error": refusal})
             return
         sighting_number = ""
         scan_started = time.monotonic()
         record = None
+
+        def started(process: Any) -> None:
+            with ACTIVE_DEVICES_LOCK:
+                SCAN_PROCESSES[device_path] = process
+
+        def interrupted(reason: str, error: str, details: dict[str, Any] | None = None) -> bool:
+            """Answer with the stored partial inventory if there is one; else audit the failure."""
+            nonlocal record
+            if not sighting_number or record is not None:
+                return False
+            status = "none"
+            for work_file in sorted(self.server.case_store.scan_root(case_number, sighting_number).glob(f"*/{WORK_NAME}")):
+                record, status = recover_sighting(self.server, case_number, sighting_number, operator,
+                                                  work_file.parent, reason)
+            if status == "busy":  # a worker blocked in the kernel; retry once it is gone
+                threading.Timer(60.0, recovery_loop, args=(self.server,)).start()
+            if record is not None:
+                record["cases"] = self.server.case_store.list_cases()
+                self._json(HTTPStatus.CREATED, {**record, "interrupted": reason})
+                return True
+            self.server.case_store.record_scan_failure(
+                case_number, sighting_number, operator, device_path, error,
+                details={**(details or {}), **({"recovery_status": status} if status != "none" else {})})
+            return False
+
         try:
             diag.event("SCAN", f"Scan gestartet: {case_number} · {_device_label(device)}", {
                 "device": device_path, "scan_kind": str(device.get("media_type") or "block"),
@@ -1791,6 +2138,8 @@ class TriageHandler(BaseHTTPRequestHandler):
             sighting_number = self.server.case_store.allocate_sighting_number(
                 case_number, operator, device_path, device,
             )
+            with ACTIVE_DEVICES_LOCK:
+                ACTIVE_SIGHTINGS.add((case_key(case_number), sighting_number))
             result_dir = run_isolated_scan({
                 "device": device_path,
                 "scan_kind": device.get("media_type") if device.get("media_type") in {"iphone", "android"} else "block",
@@ -1809,12 +2158,16 @@ class TriageHandler(BaseHTTPRequestHandler):
                 } for profile in loaded_profiles],
                 "case_period": case_period,
                 "expected_identity": expected_identity,
+                "registration": {"case_number": case_number, "sighting_number": sighting_number,
+                                 "operator": operator, "device": device, "is_block": is_block},
             }, timeout_seconds=self.server.scan_timeout_seconds,
-                command_timeout_seconds=self.server.command_timeout_seconds)
+                command_timeout_seconds=self.server.command_timeout_seconds,
+                on_start=started, pass_fds=reservation.descriptors)
             record = self.server.case_store.record_scan(
                 case_number, sighting_number, operator, device, result_dir,
                 require_confirmed_identity=is_block,
             )
+            discard_work_files(Path(result_dir))
             if record.get("summary", {}).get("scan_cleanup_failed") or record.get("summary", {}).get("scan_interrupted"):
                 quarantine_device(device_path)
             period_detail = ""
@@ -1849,23 +2202,27 @@ class TriageHandler(BaseHTTPRequestHandler):
             diag.event("SCAN", f"Scan-Zeitlimit: {sighting_number or case_number}", {
                 "case": case_number, "device": device_path,
             }, level="error")
-            if sighting_number and record is None:
-                self.server.case_store.record_scan_failure(
-                    case_number, sighting_number, operator, device_path, str(exc),
-                )
-            self._json(HTTPStatus.GATEWAY_TIMEOUT, {"error": str(exc), "timed_out": True})
+            reason = "cancelled" if device_path in CANCELLED_SCANS else "timeout"
+            if not interrupted(reason, str(exc)):
+                self._json(HTTPStatus.GATEWAY_TIMEOUT, {"error": str(exc), "timed_out": True})
         except Exception as exc:  # Scanner errors must reach the operator cleanly.
             logging.exception("scan request failed", extra={"diag_silent": True})
             diag.event("SCAN", f"Scan fehlgeschlagen: {sighting_number or case_number}", {
                 "case": case_number, "device": device_path, "error": str(exc)[:200],
             }, level="error")
-            if sighting_number and record is None:
-                self.server.case_store.record_scan_failure(
-                    case_number, sighting_number, operator, device_path, str(exc),
-                )
+            cancelled = device_path in CANCELLED_SCANS
+            reason = ("cancelled" if cancelled else
+                      "storage_full" if any(text in str(exc).casefold() for text in ("disk is full", "no space left"))
+                      else "worker_failed")
+            if interrupted(reason, "Sichtung durch Bedienperson abgebrochen." if cancelled else str(exc)):
+                return
             self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Die Sichtung konnte nicht vollständig abgeschlossen werden. Verbindung prüfen und Fallregister beachten.", "details": str(exc)[:1000]})
         finally:
-            release_device(device_path)
+            with ACTIVE_DEVICES_LOCK:
+                ACTIVE_SIGHTINGS.discard((case_key(case_number), sighting_number))
+                SCAN_PROCESSES.pop(device_path, None)
+                CANCELLED_SCANS.discard(device_path)
+            reservation.release()
 
     def _post_decision(self, media_id: int) -> None:
         try:
@@ -1901,6 +2258,8 @@ def serve(
         (host, port), web_root, results_root, profile_path, casefiles_root,
         scan_timeout_seconds, command_timeout_seconds,
     )
+    server.case_store.remove_abandoned_exports()
+    threading.Thread(target=recovery_loop, args=(server,), daemon=True, name="triage-recovery").start()
     print(f"TRIAGE//BOX ready at http://{host}:{port}")
     server.serve_forever()
 

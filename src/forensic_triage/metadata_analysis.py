@@ -19,6 +19,7 @@ from typing import Any
 
 from .container_inventory import archive_encryption_state, archive_encryption_states, virtual_files
 from .keywords import match_keywords
+from .work_inventory import is_work_file
 from .period import TIMESTAMP_TYPES, evaluate_file_period, optional_bool, parse_timestamp, require_iana_timezone
 
 ANALYSIS_VERSION = 1
@@ -64,7 +65,7 @@ def snapshot_manifest(root: Path) -> dict[str, str]:
             raise ValueError("Zeitlimit bei der Quellenprüfung erreicht.")
         if path.is_symlink():
             raise ValueError("Symlinks sind in der Auswertungsquelle nicht zulässig.")
-        if not path.is_file():
+        if not path.is_file() or is_work_file(path):
             continue
         if len(result) >= 4096:
             raise ValueError("Zu viele Quellartefakte.")
