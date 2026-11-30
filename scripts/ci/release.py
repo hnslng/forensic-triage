@@ -85,10 +85,29 @@ def installed(tag: str) -> bool:
                (rf"forensic-triage-web {re.escape(version)}\n", r"(?m)^active\nactive$"))
 
 
-def service_scans() -> None:
-    for fixture in ("fat32", "ntfs"):
+def service_scans(fixtures: tuple[str, ...] = ("fat32", "ntfs")) -> None:
+    for fixture in fixtures:
         run(f"Dienstscan über nginx ({fixture}, Archivsuche)", dev(f"sudo -n tbx-itest run e2e {fixture}"),
             (r'scan: 201 .*"scan_status": "complete", "files": 12,', r'"entries_indexed": 5', r"parser: .*dropped"))
+
+
+def update_from_latest(kind: str, tag: str, published: bool, commit: str) -> None:
+    """Update the last published release and require its existing case data to stay unchanged."""
+    if not (restore(LATEST) and upload(commit)):
+        return
+    if not (published and kind == "Online") and not run(
+            "Lokalen Test-Ursprung in der VM anlegen", dev(f"sudo -n tbx-itest run local-release {tag}"),
+            (r"updater would pick: " + re.escape(tag),)):
+        return
+    if not run(f"Testfalldaten vor dem {kind}-Update anlegen", dev("sudo -n tbx-itest run preserve before"),
+               (r"PRESERVE vorher",)):
+        return
+    suite = "online-update" if kind == "Online" else f"offline-update {tag}"
+    if run(f"{kind}-Update vom letzten Release ({LATEST})", dev(f"sudo -n tbx-itest run {suite}"), (r"STATE=installed",)):
+        installed(tag)
+        run(f"Testfalldaten nach dem {kind}-Update unverändert", dev("sudo -n tbx-itest run preserve after"),
+            (r"PRESERVE nachher: ok",))
+        service_scans()
 
 
 def main() -> int:
@@ -122,7 +141,7 @@ def main() -> int:
             if run("Neuinstallation mit dem Projekt-Installer", dev(f"sudo -n tbx-itest run fresh-install {tag}"),
                    (r"installiert", r"(?m)^active\nactive$")):
                 installed(tag)
-                service_scans()
+                service_scans(("fat32", "ntfs", "fat32-nopart", "ntfs-nopart"))
 
         for kind in ("Online", "Offline"):
             if not (restore(PREVIOUS) and upload(commit)):
@@ -139,11 +158,9 @@ def main() -> int:
         if tag == LATEST_VERSION:
             skip("Update vom letzten veröffentlichten Release", f"Prüfling trägt selbst die Version {LATEST_VERSION}; "
                  "ein Update auf dieselbe Version gibt es nicht")
-        elif restore(LATEST) and upload(commit):
-            if run("Lokalen Test-Ursprung in der VM anlegen", dev(f"sudo -n tbx-itest run local-release {tag}")) and \
-               run(f"Online-Update vom letzten Release ({LATEST})", dev("sudo -n tbx-itest run online-update"), (r"STATE=installed",)):
-                installed(tag)
-                service_scans()
+        else:
+            for kind in ("Online", "Offline"):
+                update_from_latest(kind, tag, published, commit)
     finally:
         restore(CI_SNAPSHOT)
 
