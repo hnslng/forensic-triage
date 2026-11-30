@@ -1,5 +1,4 @@
 """Action coordination: deterministic races over real HTTP; dangerous actions are simulated."""
-import json
 import os
 import subprocess
 import sys

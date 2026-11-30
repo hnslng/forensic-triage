@@ -328,7 +328,6 @@ class _Media:
                     _mount_quality(partition, mount_info)
                     if mount_info.get("stop_reason"):
                         partition.update(scan_status="partial", error="Inventarisierung vorzeitig beendet.")
-                        work.checkpoint() if not work.stopped else None
                         self._save_partitions()
                         break
                     if partition["scan_status"] != "ok":
