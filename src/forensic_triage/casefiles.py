@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -20,11 +21,12 @@ from typing import Any
 
 from .container_inventory import archive_encryption_state, archive_encryption_states, empty_catalog, virtual_files
 from .pdf_report import build_case_pdf
-from .keywords import match_keywords
 from .period import optional_bool, period_timezone_info, sqlite_optional_bool, validate_period
 from .scan_quality import load_scan_quality, quality_fields, LABELS, INCOMPLETE_NOTICE, NO_INVENTORY
 from .scan_attempts import scan_attempts
 from . import metadata_analysis as analysis
+from . import explorer_index as explorer
+from .statistics import Smallest
 from .finalize import snapshot_is_sealed
 from .work_inventory import is_work_file
 from .period import require_iana_timezone, validate_period_submission
@@ -35,6 +37,8 @@ def _scan_summary(result_dir: Path) -> dict[str, Any]:
 
 
 EXPORT_TEMP = ".export-tmp"  # never a case: case names cannot start with a dot
+INDEX_CACHE = ".index-cache"
+MAX_CRYPTO_HINTS_IN_RECORD = 2000
 DECISIONS = {"open", "secure", "not_selected", "specialist_consulted", "specialist_not_consulted"}
 REASONS = {
     "no_indicators",
@@ -64,19 +68,16 @@ REASON_LABELS = {
 }
 
 
-def _csv_optional(value: Any) -> Any:
-    if value in (None, "", "null"):
-        return None
-    try:
-        number = float(value)
-        return int(number) if number.is_integer() else number
-    except (TypeError, ValueError):
-        return None
+def _hit_counts(document: dict[str, Any]) -> dict[str, int]:
+    return {word: int(value.get("count", 0)) for word, value in document.get("by_keyword", {}).items()}
 
 
-def _csv_bool(value: Any) -> bool | None:
-    text = str(value or "").strip().casefold()
-    return True if text == "true" else False if text == "false" else None
+def _bounded_crypto_hints(document: dict[str, Any]) -> dict[str, Any]:
+    """The dashboard receives a bounded list; the stored file and exports stay complete."""
+    hints = document.get("file_hints")
+    if isinstance(hints, list) and len(hints) > MAX_CRYPTO_HINTS_IN_RECORD:
+        return {**document, "file_hints": hints[:MAX_CRYPTO_HINTS_IN_RECORD], "file_hints_total": len(hints)}
+    return document
 
 
 def utc_now() -> str:
@@ -101,6 +102,11 @@ class CaseStore:
         self._export_lock = threading.RLock()
         self._analysis_lock = threading.RLock()
         self._analysis_cache = OrderedDict()
+        # Derived data only; both folders may be deleted at any time while the service is stopped.
+        self._explorer = explorer.ExplorerIndex(root / INDEX_CACHE / "explorer")
+        self._analysis_temp = root / INDEX_CACHE / "analysis"
+        self._derived: OrderedDict = OrderedDict()
+        self._derived_lock = threading.Lock()
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -610,10 +616,6 @@ class CaseStore:
             return None
         result_dir = self.root / str(row["result_path"])
         summary = _scan_summary(result_dir)
-        try:
-            hits_data = json.loads((result_dir / "hits.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            hits_data = {}
         device: dict[str, Any] = {}
         try:
             stored_device = json.loads((result_dir / "device.json").read_text(encoding="utf-8"))
@@ -637,13 +639,7 @@ class CaseStore:
         except (OSError, json.JSONDecodeError):
             pass
         phone = iphone or android
-        crypto: dict[str, Any] | None = None
-        try:
-            stored_crypto = json.loads((result_dir / "crypto-hints.json").read_text(encoding="utf-8"))
-            if isinstance(stored_crypto, dict):
-                crypto = stored_crypto
-        except (OSError, json.JSONDecodeError):
-            pass
+        crypto = self._cached(result_dir / "crypto-hints.json", _bounded_crypto_hints)
         backup: dict[str, Any] | None = None
         try:
             stored_backup = json.loads((result_dir / "backup-hints.json").read_text(encoding="utf-8"))
@@ -660,9 +656,31 @@ class CaseStore:
             "crypto": crypto,
             "backup": backup,
             "summary": summary,
-            "hits": {word: int(value.get("count", 0)) for word, value in hits_data.get("by_keyword", {}).items()},
+            "hits": (summary["keyword_counts"] if isinstance(summary.get("keyword_counts"), dict)
+                     else self._cached(result_dir / "hits.json", _hit_counts) or {}),
             "archive": self._archive_info(str(row["case_number"]), result_dir),
         }
+
+    def _cached(self, path: Path, reduce) -> Any:
+        """A small view of a stored document; re-read only when the file changes."""
+        try:
+            info = path.stat()
+            key = (str(path), info.st_mtime_ns, info.st_size)
+            with self._derived_lock:
+                if key in self._derived:
+                    self._derived.move_to_end(key)
+                    return self._derived[key]
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(document, dict):
+                return None
+            value = reduce(document)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+        with self._derived_lock:
+            self._derived[key] = value
+            while len(self._derived) > 32:
+                self._derived.popitem(last=False)
+        return value
 
     def latest_media(self) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -747,7 +765,9 @@ class CaseStore:
                 directory, info = self._analysis_cache.pop(key)
                 self._analysis_cache[key] = (directory, info)
                 return Path(directory.name) / "analysis.sqlite3", info
-            directory = tempfile.TemporaryDirectory(prefix="triage-metadata-")
+            # On local disk: /tmp is held in memory on current Debian systems.
+            self._analysis_temp.mkdir(parents=True, exist_ok=True, mode=0o700)
+            directory = tempfile.TemporaryDirectory(prefix="triage-metadata-", dir=self._analysis_temp)
             path = Path(directory.name) / "analysis.sqlite3"
             try:
                 summary = self._analysis_summary(source)
@@ -890,13 +910,30 @@ class CaseStore:
             hits_data = json.loads(hits_path.read_text(encoding="utf-8"))
             keyword_details = hits_data.get("by_keyword", {}).get(selected_keyword, {})
             keyword_paths = {str(path) for path in keyword_details.get("paths", [])}
-        matches: list[dict[str, Any]] = []
-        total = 0
         start = max(0, offset)
         capped = max(1, min(limit, 500))
         catalog = self._load_container_catalog(inventory_path.parent)
         container_records = list(catalog.get("containers", []))
         encryption_states = archive_encryption_states(catalog)
+
+        index = self._large_index(inventory_path, catalog)
+        if index is not None:
+            total, matches = explorer.query_files(
+                index, needle=needle, category=selected_category, keyword=selected_keyword, offset=start,
+                limit=capped, exact_path=exact_path, archive_status=archive_status, period_filter=period_filter,
+                sort_by=sort_by, container_records=container_records, encryption_states=encryption_states)
+            return self._page(matches, total, start)
+
+        keyword_paths: set[str] | None = None
+        if selected_keyword:
+            hits_path = inventory_path.with_name("hits.json")
+            hits_data = json.loads(hits_path.read_text(encoding="utf-8"))
+            keyword_details = hits_data.get("by_keyword", {}).get(selected_keyword, {})
+            keyword_paths = {str(path) for path in keyword_details.get("paths", [])}
+        matches: list[dict[str, Any]] = []
+        total = 0
+        # Only the rows up to the requested page are kept, also when sorting.
+        smallest = Smallest(start + capped) if sort_by else None
 
         def inventory_items():
             with inventory_path.open(encoding="utf-8", newline="") as handle:
@@ -922,77 +959,23 @@ class CaseStore:
             if keyword_paths is not None and path not in keyword_paths:
                 continue
             total += 1
-            if not sort_by and total <= start:
-                continue
-            if sort_by or len(matches) < capped:
-                record = {
-                    "path": path,
-                    "size": int(item.get("size", 0) or 0),
-                    "extension": item.get("extension", ""),
-                    "category": item.get("category", "Unbekannt"),
-                    "mtime": item.get("mtime", ""),
-                    "atime": _csv_optional(item.get("atime")),
-                    "ctime": _csv_optional(item.get("ctime")),
-                    "crtime": _csv_optional(item.get("crtime")),
-                    "in_period": _csv_bool(item.get("in_period")),
-                    "period_matches": item.get("period_matches", "") or "",
-                    "latest_period_timestamp": _csv_optional(item.get("latest_period_timestamp")),
-                    "latest_period_timestamp_type": item.get("latest_period_timestamp_type", "") or "",
-                    "source": item.get("source", "media_inventory"),
-                    "container_format": item.get("container_format", ""),
-                    "size_known": item.get("size_known", True),
-                }
-                if encryption_state is not None:
-                    record["archive_encryption"] = encryption_state
-                if str(item.get("source", "media_inventory")) != "container_index":
-                    partition_slot = str(item.get("partition_slot", ""))
-                    container = next((
-                        candidate for candidate in container_records
-                        if str(candidate.get("path", "")) == path
-                        and (
-                            not candidate.get("partition_slot")
-                            or str(candidate.get("partition_slot")) == partition_slot
-                        )
-                    ), None)
-                    if container:
-                        record.update({
-                            "container_id": container.get("id", container.get("path", path)),
-                            "container_status": container.get("status", "unknown"),
-                            "entry_count": int(
-                                container.get("entry_count", len(container.get("entries", [])))
-                            ),
-                            "encrypted": bool(container.get("encrypted", False)),
-                            "truncated": bool(container.get("truncated", False)),
-                        })
-                container_format = str(item.get("container_format", ""))
-                if selected_keyword:
-                    normalized = path.replace("\\", "/")
-                    parent, separator, filename = normalized.rpartition("/")
-                    if match_keywords(filename if separator else normalized, [selected_keyword]):
-                        record["match_source"] = "DATEINAME"
-                    elif parent and match_keywords(parent, [selected_keyword]):
-                        record["match_source"] = "ORDNERPFAD"
-                    else:
-                        record["match_source"] = "PFAD"
-                    if container_format:
-                        record["match_source"] += f" · {container_format}-INHALT"
-                elif container_format:
-                    record["match_source"] = f"{container_format}-INHALT"
-                matches.append(record)
-        if sort_by:
-            if sort_by == "path":
-                matches.sort(key=lambda item: (item["path"].casefold(), item["path"]))
-            elif sort_by == "size":
-                matches.sort(key=lambda item: (-item["size"], item["path"].casefold(), item["path"]))
-            else:
-                def timestamp_key(item: dict[str, Any]) -> float:
-                    selected = item.get("latest_period_timestamp")
-                    if selected is not None:
-                        return float(selected)
-                    values = [_csv_optional(item.get(field)) for field in ("mtime", "atime", "ctime", "crtime")]
-                    return max((float(value) for value in values if value is not None), default=float("-inf"))
-                matches.sort(key=lambda item: (-timestamp_key(item), item["path"].casefold(), item["path"]))
-            matches = matches[start:start + capped]
+            if smallest is not None:
+                if sort_by == "path":
+                    key: tuple[Any, ...] = (path.casefold(), path)
+                elif sort_by == "size":
+                    key = (-int(item.get("size", 0) or 0), path.casefold(), path)
+                else:
+                    key = (-explorer.timestamp_key(item), path.casefold(), path)
+                smallest.add(key, (item, encryption_state))
+            elif total > start and len(matches) < capped:
+                matches.append(explorer.file_record(item, encryption_state, container_records, selected_keyword))
+        if smallest is not None:
+            matches = [explorer.file_record(item, state, container_records, selected_keyword)
+                       for item, state in smallest.values()[start:]]
+        return self._page(matches, total, start)
+
+    @staticmethod
+    def _page(matches: list[dict[str, Any]], total: int, start: int) -> dict[str, Any]:
         next_offset = start + len(matches)
         return {
             "total": total,
@@ -1002,6 +985,16 @@ class CaseStore:
             "has_more": next_offset < total,
             "files": matches,
         }
+
+    def _large_index(self, inventory_path: Path, catalog: dict[str, Any]) -> Path | None:
+        """A derived on-disk index for large inventories; ``None`` means: read the CSV."""
+        try:
+            if inventory_path.stat().st_size <= explorer.index_threshold():
+                return None
+            return self._explorer.path_for(inventory_path.parent, catalog)
+        except (OSError, sqlite3.Error, ValueError, csv.Error) as exc:
+            logging.warning("explorer index unavailable, reading the inventory directly: %s", exc)
+            return None
 
     def directory_inventory(self, media_id: int, prefix: str = "", limit: int = 300, offset: int = 0) -> dict[str, Any]:
         """Return one directory level for the lazy web explorer."""
@@ -1022,6 +1015,17 @@ class CaseStore:
         folders: dict[str, dict[str, Any]] = {}
         files: list[dict[str, Any]] = []
         base = f"{normalized_prefix}/" if normalized_prefix else ""
+        index = self._large_index(inventory_path, catalog)
+        if index is not None:
+            capped = max(1, min(limit, 500))
+            start = max(0, offset)
+            total, page = explorer.query_directory(index, normalized_prefix, start, capped,
+                                                   container_records, encryption_states)
+            next_offset = start + len(page)
+            return {
+                "prefix": normalized_prefix, "total": total, "shown": len(page), "offset": start,
+                "next_offset": next_offset, "has_more": next_offset < total, "entries": page,
+            }
         with inventory_path.open(encoding="utf-8", newline="") as handle:
             for item in csv.DictReader(handle):
                 path = str(item.get("path", "")).replace("\\", "/").strip("/")
@@ -1041,27 +1045,8 @@ class CaseStore:
                     folder["file_count"] += 1
                     folder["size"] += size
                 else:
-                    encryption_state = archive_encryption_state(item, encryption_states)
-                    partition_slot = str(item.get("partition_slot", ""))
-                    container = next((
-                        record for record in container_records
-                        if str(record.get("path", "")) == child_path
-                        and (not record.get("partition_slot") or str(record.get("partition_slot")) == partition_slot)
-                    ), None)
-                    files.append({
-                        "kind": "container" if container else "file", "name": first, "path": child_path,
-                        "size": size, "extension": item.get("extension", ""),
-                        "category": item.get("category", "Unbekannt"),
-                        **({"archive_encryption": encryption_state} if encryption_state is not None else {}),
-                        **({
-                            "container_format": container.get("format", "container"),
-                            "container_id": container.get("id", container.get("path", child_path)),
-                            "container_status": container.get("status", "unknown"),
-                            "entry_count": int(container.get("entry_count", 0)),
-                            "encrypted": bool(container.get("encrypted", False)),
-                            "truncated": bool(container.get("truncated", False)),
-                        } if container else {}),
-                    })
+                    files.append(explorer.directory_file_entry(
+                        item, child_path, first, size, encryption_states, container_records))
         entries = sorted(folders.values(), key=lambda entry: entry["name"].casefold())
         entries.extend(sorted(files, key=lambda entry: entry["name"].casefold()))
         capped = max(1, min(limit, 500))
@@ -1408,9 +1393,12 @@ class CaseStore:
             target.unlink(missing_ok=True)
 
     def remove_abandoned_exports(self) -> None:
-        """Only called at service start, when no export can be in progress."""
+        """Only called at service start, when no export or index build can be in progress."""
         for path in (self.root / EXPORT_TEMP).glob("export-*.zip"):
             path.unlink(missing_ok=True)
+        for path in (self.root / INDEX_CACHE / "explorer").glob(".build-*"):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(self._analysis_temp, ignore_errors=True)
 
     def exportable_files(self, case_dir: Path):
         """Export only committed evaluations; exclude staging and symlinks."""

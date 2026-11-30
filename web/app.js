@@ -172,6 +172,7 @@ let deviceDiscoveryError = "";
 const deviceStates = new Map();
 const deviceErrors = new Map();
 const runningPaths = new Set();
+const cancelStates = new Map(); // device path -> "armed" | "requested"
 let quarantinedPaths = new Set();
 let batchTotal = 0;
 let batchDone = 0;
@@ -1472,6 +1473,34 @@ function containerStateLabel(status) {
   }[status] || String(status).toUpperCase();
 }
 
+const scanPhaseLabels = {
+  inventory: "DATEIINVENTARISIERUNG", classification: "KLASSIFIZIERUNG", keywords: "STICHWORTANALYSE",
+  period: "ZEITRAUMAUSWERTUNG", crypto: "KRYPTO-ERKENNUNG", containers: "ARCHIVANALYSE",
+};
+const scanPhaseStates = {
+  complete: "VOLLSTÄNDIG", captured: "NUR ERFASSTE TEILMENGE", partial: "UNVOLLSTÄNDIG",
+  not_completed: "NICHT ABGESCHLOSSEN", not_available: "IN DIESEM MODUS NICHT VERFÜGBAR",
+  not_configured: "KEIN ZEITRAUM FESTGELEGT",
+};
+
+function renderScanInterruption(summary) {
+  const interruption = summary.scan_interruption;
+  const panel = $("scanInterruption");
+  panel.hidden = !interruption;
+  $("results").classList.toggle("subset-results", Boolean(interruption));
+  if (!interruption) { panel.textContent = ""; return; }
+  const number = value => Number(value || 0).toLocaleString("de-AT");
+  const lines = [
+    `GRUND: ${interruption.reason_label || "Sichtung unterbrochen"}`,
+    `ERFASST UND GESPEICHERT: ${number(interruption.captured_files)} Dateien · ${number(interruption.captured_directories)} Ordner · ${number(interruption.captured_objects)} Symlinks/Sonderobjekte`,
+    `VOLUMES DURCHLAUFEN: ${number(interruption.partitions_walked)} von ${number(interruption.partitions_total)}`,
+    interruption.recovered ? `AUS CHECKPOINT WIEDERHERGESTELLT${interruption.checkpoint_utc ? ` · letzter Stand ${interruption.checkpoint_utc}` : ""}` : "BEIM LAUFENDEN SCAN ABGESCHLOSSEN",
+    "Alle Werte unten sind Teilmengen: Dateien, Ordner, Datenvolumen, Kategorien, Stichworttreffer, Krypto-Hinweise, Zeitraum, größte und jüngste Dateien. Die Gesamtzahl auf dem Medium ist unbekannt.",
+    ...Object.entries(summary.scan_phases || {}).map(([phase, state]) => `${scanPhaseLabels[phase] || phase}: ${scanPhaseStates[state] || state}`),
+  ];
+  panel.innerHTML = lines.map(line => `<span>${escapeHtml(line)}</span>`).join("");
+}
+
 function renderResults(summary, hits = {}) {
   const status = summary.scan_status || "unknown";
   const incomplete = status !== "complete";
@@ -1481,7 +1510,8 @@ function renderResults(summary, hits = {}) {
   const qualityWarning = $("scanQualityWarning");
   qualityWarning.hidden = !incomplete;
   qualityWarning.textContent = incomplete
-    ? "ACHTUNG: Nicht alle Bereiche sind verlässlich erfasst. Zahlen und Treffer können unvollständig sein; 0 Dateien belegt keinen leeren Datenträger. "
+    ? (summary.scan_interruption ? `${summary.scan_quality_message || ""} ` : "")
+      + "ACHTUNG: Nicht alle Bereiche sind verlässlich erfasst. Zahlen und Treffer können unvollständig sein; 0 Dateien belegt keinen leeren Datenträger. "
       + `${summary.scan_error_count ?? "Unbekannte Anzahl"} Inventarisierungsfehler. `
       + (summary.scan_quality_action || "Verbindung prüfen und eine erneute Sichtung in Betracht ziehen.") : "";
   $("scanQualityDetails").hidden = !incomplete;
@@ -1490,6 +1520,7 @@ function renderResults(summary, hits = {}) {
     (item.read_errors || []).map(error => `${error.access || "Zugriff"} · ${error.path || "."} · ${error.errno ?? "—"}: ${error.error || "Lesefehler"}`).join("\n") +
     (item.read_errors_truncated ? "\nWeitere Fehlerdetails ausgelassen; Gesamtzähler umfasst alle Fehler." : "")
   ).join("\n");
+  renderScanInterruption(summary);
   renderScanCoverage(summary);
   const catalog = summary.filetype_catalog;
   $("archiveFiletypeCatalog").textContent = catalog
@@ -1729,6 +1760,9 @@ function renderCryptoFindings(crypto, isPhone) {
   $("cryptoSummary").innerHTML = categorySummary
     ? [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([category, count]) => `<span>${escapeHtml(appCategoryLabels[category] || category.toUpperCase())} <b>${count.toLocaleString("de-AT")}</b></span>`).join("")
     : '<span>KEINE KRYPTO-HINWEISE</span>';
+  if (crypto?.file_hints_total > files.length) {
+    $("cryptoScope").textContent += ` Angezeigt werden ${files.length.toLocaleString("de-AT")} von ${Number(crypto.file_hints_total).toLocaleString("de-AT")} Dateihinweisen; alle stehen im Fallexport.`;
+  }
   $("cryptoDetails").hidden = !(apps.length || files.length);
   const appRows = apps.map(item => `<tr><td><span class="result-detail-file result-detail-file-static"><strong>${escapeHtml(item.name || "APP")}</strong><small class="result-detail-path">${escapeHtml(item.package_id || item.bundle_id || "APP-METADATEN")}</small></span></td><td>${escapeHtml(appCategoryLabels[item.category] || item.category || "HINWEIS")}</td><td>${escapeHtml(item.reason || item.id || "REGELTREFFER")}</td><td>APP</td></tr>`);
   const fileRows = [...groupedFiles.values()].flat().map(({ path, match, ...item }) => {
@@ -2208,6 +2242,11 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
     const serial = (iphone ? device.udid : device.serial) || "NICHT GEMELDET";
     const type = iphone ? `IPHONE · IOS ${device.ios_version || "?"}` : android ? "ANDROID-TELEFON" : device.media_type === "optical" ? "CD/DVD" : "USB";
     const disabled = deviceDiscoveryError || !device.scan_supported || state === "scanning" || state === "timeout";
+    if (state !== "scanning") cancelStates.delete(device.path);
+    const cancelState = cancelStates.get(device.path);
+    const cancelButton = state === "scanning"
+      ? `<button class="device-cancel" type="button" data-cancel-device="${escapeHtml(device.path)}" ${cancelState === "requested" ? "disabled" : ""}>${cancelState === "requested" ? "WIRD ABGEBROCHEN …" : cancelState === "armed" ? "ABBRUCH BESTÄTIGEN" : "SICHTUNG ABBRECHEN"}</button>`
+      : "";
     const stateReason = state === "timeout"
       ? "ABZIEHEN UND NEU VERBINDEN"
       : (deviceErrors.get(device.path) || device.unavailable_reason || "");
@@ -2239,6 +2278,7 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
       <div class="device-progress" aria-label="Scanfortschritt"><i></i></div>
       <div class="device-card-actions${optical ? " optical" : ""}">
         <button type="button" data-scan-device="${escapeHtml(device.path)}" ${disabled ? "disabled" : ""}>${state === "complete" ? "ERNEUT SCANNEN" : "SCANNEN"}</button>
+        ${cancelButton}
         ${optical ? `<button class="device-eject" type="button" data-eject-device="${escapeHtml(device.path)}" ${ejectDisabled ? "disabled" : ""}>${ICON_TEXT(SVG_ICONS.eject)} CD/DVD AUSWERFEN</button>` : ""}
       </div>
     </article>`;
@@ -2454,10 +2494,14 @@ async function runScan(devicePath, standalone = true) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Scan fehlgeschlagen");
     if (sameScanDevice()) {
-      const quarantined = data.summary?.scan_cleanup_failed || data.summary?.scan_interrupted;
-      deviceStates.set(devicePath, quarantined ? "timeout" : "complete");
+      // A deliberately cancelled sighting does not quarantine the medium.
+      const quarantined = data.interrupted
+        ? data.interrupted === "timeout"
+        : data.summary?.scan_cleanup_failed || data.summary?.scan_interrupted;
+      deviceStates.set(devicePath, quarantined ? "timeout" : data.interrupted ? "error" : "complete");
       if (quarantined) quarantinedPaths.add(devicePath);
       deviceErrors.delete(devicePath);
+      if (data.interrupted) deviceErrors.set(devicePath, "SICHTUNG UNVOLLSTÄNDIG · TEILINVENTAR GESPEICHERT");
     }
     await loadCase(data.media.case_number);
     $("results").hidden = true;
@@ -2475,6 +2519,31 @@ async function runScan(devicePath, standalone = true) {
     renderDevices(devices);
     updateProgress();
     updateScanAvailability();
+  }
+}
+
+// Two deliberate clicks: the first arms the button, the second stops the sighting.
+async function cancelScan(devicePath) {
+  if (cancelStates.get(devicePath) !== "armed") {
+    cancelStates.set(devicePath, "armed");
+    renderDevices(devices);
+    return;
+  }
+  cancelStates.set(devicePath, "requested");
+  renderDevices(devices);
+  try {
+    const response = await fetch("/api/scans/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ device_path: devicePath }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Abbruch nicht möglich");
+    setSystemState("SICHTUNG WIRD ABGEBROCHEN · BEREITS ERFASSTE DATEN WERDEN GESPEICHERT");
+  } catch (error) {
+    cancelStates.delete(devicePath);
+    setSystemState(`FEHLER: ${error.message}`, "error");
+    renderDevices(devices);
   }
 }
 
@@ -3163,6 +3232,8 @@ $("deviceList").addEventListener("click", (event) => {
   if (guidance) { openAndroidGuidance(guidance.dataset.openAndroidGuidance); return; }
   const eject = event.target.closest("button[data-eject-device]");
   if (eject) { ejectDevice(eject.dataset.ejectDevice); return; }
+  const cancel = event.target.closest("button[data-cancel-device]");
+  if (cancel) { cancelScan(cancel.dataset.cancelDevice); return; }
   const button = event.target.closest("button[data-scan-device]");
   if (button) runScan(button.dataset.scanDevice);
 });
