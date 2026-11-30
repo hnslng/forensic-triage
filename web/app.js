@@ -174,6 +174,7 @@ const deviceErrors = new Map();
 const runningPaths = new Set();
 const cancelStates = new Map(); // device path -> "armed" | "requested"
 let quarantinedPaths = new Set();
+let savingPaths = new Set();  // sightings whose partial result is being stored
 let batchTotal = 0;
 let batchDone = 0;
 let autoStartTimer = null;
@@ -2190,25 +2191,27 @@ function updateCaseSessionUi(message = "") {
 }
 
 const stateLabels = {
-  ready: "BEREIT", scanning: "SCAN LÄUFT", complete: "FERTIG", error: "PRÜFEN",
+  ready: "BEREIT", scanning: "SCAN LÄUFT", saving: "TEILERGEBNIS WIRD GESPEICHERT", complete: "FERTIG", error: "PRÜFEN",
   timeout: "MEDIUM ANTWORTET NICHT", unavailable: "NICHT BEREIT",
 };
 
 function resetDeviceStatesForCase() {
   for (const device of devices) {
     const recorded = activeCaseNumber && currentCaseMedia.some((medium) => deviceMatchesMedium(device, medium));
-    if (runningPaths.has(device.path)) deviceStates.set(device.path, "scanning");
+    if (savingPaths.has(device.path)) deviceStates.set(device.path, "saving");
+    else if (runningPaths.has(device.path)) deviceStates.set(device.path, "scanning");
     else if (quarantinedPaths.has(device.path)) deviceStates.set(device.path, "timeout");
     else if (recorded) deviceStates.set(device.path, "complete");
     else deviceStates.set(device.path, device.scan_supported ? "ready" : "unavailable");
   }
 }
 
-function renderDevices(items, activePaths = [], blockedPaths = null) {
+function renderDevices(items, activePaths = [], blockedPaths = null, reportedSaving = null) {
   const previousDevices = new Map(devices.map(device => [device.path, presenceKey(device)]));
   observeConfirmedDevicePresence(items);
   devices = items || [];
   if (blockedPaths !== null) quarantinedPaths = new Set(blockedPaths);
+  if (reportedSaving !== null) savingPaths = new Set(reportedSaving);
   const active = new Set(activePaths);
   const presentPaths = new Set(devices.map((device) => device.path));
   for (const path of deviceStates.keys()) if (!presentPaths.has(path)) deviceStates.delete(path);
@@ -2218,10 +2221,11 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
       deviceStates.delete(device.path);
       deviceErrors.delete(device.path);
     }
-    if (active.has(device.path) || runningPaths.has(device.path)) deviceStates.set(device.path, "scanning");
+    if (savingPaths.has(device.path)) deviceStates.set(device.path, "saving");
+    else if (active.has(device.path) || runningPaths.has(device.path)) deviceStates.set(device.path, "scanning");
     else if (quarantinedPaths.has(device.path)) deviceStates.set(device.path, "timeout");
     else if (!device.scan_supported) deviceStates.set(device.path, "unavailable");
-    else if (deviceStates.get(device.path) === "scanning") deviceStates.set(device.path, "ready");
+    else if (["scanning", "saving"].includes(deviceStates.get(device.path))) deviceStates.set(device.path, "ready");
     else if (deviceStates.get(device.path) === "unavailable") deviceStates.set(device.path, "ready");
     else if (!deviceStates.has(device.path)) deviceStates.set(device.path, device.scan_supported ? "ready" : "unavailable");
   }
@@ -2241,13 +2245,15 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
       : [device.vendor, device.model].filter(Boolean).join(" ") || (device.media_type === "optical" ? "CD/DVD-Laufwerk" : "USB-Datenträger");
     const serial = (iphone ? device.udid : device.serial) || "NICHT GEMELDET";
     const type = iphone ? `IPHONE · IOS ${device.ios_version || "?"}` : android ? "ANDROID-TELEFON" : device.media_type === "optical" ? "CD/DVD" : "USB";
-    const disabled = deviceDiscoveryError || !device.scan_supported || state === "scanning" || state === "timeout";
+    const disabled = deviceDiscoveryError || !device.scan_supported || ["scanning", "saving", "timeout"].includes(state);
     if (state !== "scanning") cancelStates.delete(device.path);
     const cancelState = cancelStates.get(device.path);
     const cancelButton = state === "scanning"
       ? `<button class="device-cancel" type="button" data-cancel-device="${escapeHtml(device.path)}" ${cancelState === "requested" ? "disabled" : ""}>${cancelLabel(cancelState)}</button>`
       : "";
-    const stateReason = state === "timeout"
+    const stateReason = state === "saving"
+      ? "ERFASSUNG BEENDET · NOCH NICHT ABGESCHLOSSEN · UPDATE UND NEUSTART GESPERRT"
+      : state === "timeout"
       ? "ABZIEHEN UND NEU VERBINDEN"
       : (deviceErrors.get(device.path) || device.unavailable_reason || "");
     const optical = device.media_type === "optical";
@@ -2269,7 +2275,7 @@ function renderDevices(items, activePaths = [], blockedPaths = null) {
       ? `<div class="android-guidance-compact"><span>${guidanceText}</span><button type="button" data-open-android-guidance="${escapeHtml(device.path)}">ANLEITUNG ÖFFNEN</button></div>`
       : "";
     const phoneTitle = android && !device.scan_supported ? "ANDROID-TELEFON VERBUNDEN" : android ? "ANDROID VERBUNDEN" : "IPHONE ERKANNT";
-    const ejectDisabled = deviceDiscoveryError || ["scanning", "timeout"].includes(state) || device.mounted;
+    const ejectDisabled = deviceDiscoveryError || ["scanning", "saving", "timeout"].includes(state) || device.mounted;
     return `<article class="device-card" data-state="${state}">
       <span class="device-card-top"><i class="device-led" title="${escapeHtml(visibleState)}"></i><b>${phone ? phoneTitle : optical ? "CD/DVD-LAUFWERK" : "NEUES MEDIUM"}</b><em>${deviceDiscoveryError ? "STATUS UNBEKANNT" : "● ONLINE"}</em></span>
       <div class="device-copy"><strong>${escapeHtml(model)}</strong><span>${escapeHtml(device.path)}${phone ? "" : ` · ${formatBytes(device.size)}`} · ${type}</span><code title="${escapeHtml(serial)}">${phone ? "GERÄTE-ID" : "SERIAL"} ${escapeHtml(serial.length > 22 ? `${serial.slice(0, 22)}…` : serial)}</code></div>
@@ -2325,7 +2331,7 @@ async function copyAndroidGuidance() {
 function updateScanAvailability() {
   for (const button of document.querySelectorAll("[data-scan-device]")) {
     const device = devices.find((item) => item.path === button.dataset.scanDevice);
-    button.disabled = Boolean(deviceDiscoveryError) || !device?.scan_supported || ["scanning", "timeout"].includes(deviceStates.get(device.path)) || !activeCaseNumber || !activeOperator;
+    button.disabled = Boolean(deviceDiscoveryError) || !device?.scan_supported || ["scanning", "saving", "timeout"].includes(deviceStates.get(device.path)) || !activeCaseNumber || !activeOperator;
   }
 }
 
@@ -2415,7 +2421,11 @@ async function refresh(loadLatest = false) {
     const previousDeviceError = deviceDiscoveryError;
     deviceDiscoveryError = data.device_error || "";
     await syncCaseSessionFromServer(data.active_case || null);
-    renderDevices(data.devices || [], data.active_devices || [], data.quarantined_devices || []);
+    const wasSaving = savingPaths.size > 0;
+    renderDevices(data.devices || [], data.active_devices || [], data.quarantined_devices || [], data.saving_devices || []);
+    // Also visible when the medium of that sighting has been removed.
+    if (savingPaths.size) setSystemState("ERFASSUNG BEENDET · TEILERGEBNIS WIRD GESPEICHERT", "busy");
+    else if (wasSaving) setSystemState(activeCaseNumber ? "BEREIT" : "GESPERRT");
     renderCaseHistory(data.cases || []);
     if (data.device_error) setSystemState("DATENTRÄGERERKENNUNG PRÜFEN", "error");
     else if (previousDeviceError) setSystemState(activeCaseNumber ? "BEREIT" : "GESPERRT");
@@ -2439,7 +2449,7 @@ async function refreshMediaDevices() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Datenträger konnten nicht aktualisiert werden");
     deviceDiscoveryError = data.device_error || "";
-    renderDevices(data.devices || [], data.active_devices || [], data.quarantined_devices || []);
+    renderDevices(data.devices || [], data.active_devices || [], data.quarantined_devices || [], data.saving_devices || []);
     const restored = Number(data.reactivated?.length || 0);
     if (data.device_error) {
       setSystemState("DATENTRÄGERERKENNUNG PRÜFEN", "error");
@@ -2515,6 +2525,7 @@ async function runScan(devicePath, standalone = true) {
     await loadCase(activeCaseNumber);
   } finally {
     runningPaths.delete(devicePath);
+    savingPaths.delete(devicePath);  // the answer is in; the next status confirms it
     batchDone += 1;
     renderDevices(devices);
     updateProgress();

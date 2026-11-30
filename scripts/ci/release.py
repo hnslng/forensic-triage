@@ -91,10 +91,11 @@ def service_scans(fixtures: tuple[str, ...] = ("fat32", "ntfs")) -> None:
             (r'scan: 201 .*"scan_status": "complete", "files": 12,', r'"entries_indexed": 5', r"parser: .*dropped"))
 
 
-def update_from_latest(kind: str, tag: str, published: bool, commit: str) -> None:
-    """Update the last published release and require its existing case data to stay unchanged."""
-    if not (restore(LATEST) and upload(commit)):
+def update_path(kind: str, base: str, label: str, tag: str, published: bool, commit: str) -> None:
+    """Update one baseline; case data, configuration, credentials and protections must survive."""
+    if not (restore(base) and upload(commit)):
         return
+    # A published tag is fetched from GitHub by the online updater; otherwise a VM-local origin serves it.
     if not (published and kind == "Online") and not run(
             "Lokalen Test-Ursprung in der VM anlegen", dev(f"sudo -n tbx-itest run local-release {tag}"),
             (r"updater would pick: " + re.escape(tag),)):
@@ -103,10 +104,10 @@ def update_from_latest(kind: str, tag: str, published: bool, commit: str) -> Non
                (r"PRESERVE vorher",)):
         return
     suite = "online-update" if kind == "Online" else f"offline-update {tag}"
-    if run(f"{kind}-Update vom letzten Release ({LATEST})", dev(f"sudo -n tbx-itest run {suite}"), (r"STATE=installed",)):
+    if run(f"{kind}-Update {label} ({base})", dev(f"sudo -n tbx-itest run {suite}"), (r"STATE=installed",)):
         installed(tag)
-        run(f"Testfalldaten nach dem {kind}-Update unverändert", dev("sudo -n tbx-itest run preserve after"),
-            (r"PRESERVE nachher: ok",))
+        run(f"Daten, Konfiguration und Schutz nach dem {kind}-Update {label}", dev("sudo -n tbx-itest run preserve after"),
+            (r"PRESERVE nachher: ok", r"PRESERVE Konfiguration/Schutz: ok"))
         service_scans()
 
 
@@ -144,23 +145,14 @@ def main() -> int:
                 service_scans(("fat32", "ntfs", "fat32-nopart", "ntfs-nopart"))
 
         for kind in ("Online", "Offline"):
-            if not (restore(PREVIOUS) and upload(commit)):
-                continue
-            # A published tag is fetched from GitHub; a candidate comes from a VM-local origin.
-            if not published and not run("Lokalen Test-Ursprung in der VM anlegen",
-                                         dev(f"sudo -n tbx-itest run local-release {tag}"), (r"updater would pick: " + re.escape(tag),)):
-                continue
-            suite = "online-update" if kind == "Online" else f"offline-update {tag}"
-            if run(f"{kind}-Update vom Vorgänger ({PREVIOUS})", dev(f"sudo -n tbx-itest run {suite}"), (r"STATE=installed",)):
-                installed(tag)
-                service_scans()
+            update_path(kind, PREVIOUS, "vom Vorgänger", tag, published, commit)
 
         if tag == LATEST_VERSION:
             skip("Update vom letzten veröffentlichten Release", f"Prüfling trägt selbst die Version {LATEST_VERSION}; "
                  "ein Update auf dieselbe Version gibt es nicht")
         else:
             for kind in ("Online", "Offline"):
-                update_from_latest(kind, tag, published, commit)
+                update_path(kind, LATEST, "vom letzten Release", tag, published, commit)
     finally:
         restore(CI_SNAPSHOT)
 

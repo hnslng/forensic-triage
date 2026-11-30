@@ -56,9 +56,11 @@ EJECTING_DEVICES: set[str] = set()
 CASE_WORK: Counter[str] = Counter()  # case start, metadata evaluation, recovery
 SCAN_PROCESSES: dict[str, Any] = {}
 CANCELLED_SCANS: set[str] = set()
+SAVING_DEVICES: set[str] = set()  # capture is over, the partial inventory is being stored
 ACTIVE_SIGHTINGS: set[tuple[str, str]] = set()  # (case key, sighting) handled by a running request
 OWNED_GUARDS: set[str] = set()  # update guard files this process currently holds itself
 STALE_GUARD_SECONDS = 30.0
+UPDATER_LOCK_FILE = Path("/run/forensic-triage-update.lock")  # as in scripts/update_triagebox.sh
 ACTIVE_DEVICES: set[str] = set()
 ACTIVE_SCAN_CASES: dict[str, str] = {}
 DELETING_CASES: set[str] = set()
@@ -505,6 +507,11 @@ def active_device_paths() -> list[str]:
         return sorted(ACTIVE_DEVICES)
 
 
+def saving_device_paths() -> list[str]:
+    with ACTIVE_DEVICES_LOCK:
+        return sorted(SAVING_DEVICES)
+
+
 def case_key(case_number: str) -> str:
     """The identity under which a case is stored; "FALL." and "FALL" are the same folder."""
     return safe_component(case_number).casefold() if case_number else ""
@@ -595,9 +602,8 @@ def update_guard_active(server: Any) -> bool:
         return True
     if str(guard) in OWNED_GUARDS or age < STALE_GUARD_SECONDS:
         return True
-    updater_lock = Path(os.environ.get("FORENSIC_TRIAGE_UPDATE_LOCK_FILE", "/run/forensic-triage-update.lock"))
     states = update_job_states()
-    if states.get("install") or states.get("offline") or file_is_locked(updater_lock):
+    if states.get("install") or states.get("offline") or file_is_locked(UPDATER_LOCK_FILE):
         return True
     logging.warning("removing abandoned update guard %s", guard)
     guard.unlink(missing_ok=True)
@@ -1298,6 +1304,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                     "latest": latest,
                     "cases": self.server.case_store.list_cases(),
                     "active_devices": active_device_paths(),
+                    "saving_devices": saving_device_paths(),
                     "quarantined_devices": quarantined_device_paths(),
                     "scan_running": bool(active_device_paths()),
                     "active_case": active_case_session(),
@@ -1924,6 +1931,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 "android_error": android_error,
                 "reactivated": paths,
                 "active_devices": active_device_paths(),
+                "saving_devices": saving_device_paths(),
                 "quarantined_devices": quarantined_device_paths(),
             })
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
@@ -2131,8 +2139,12 @@ class TriageHandler(BaseHTTPRequestHandler):
                 return False
             status = "none"
             for work_file in sorted(self.server.case_store.scan_root(case_number, sighting_number).glob(f"*/{WORK_NAME}")):
+                with ACTIVE_DEVICES_LOCK:
+                    SAVING_DEVICES.add(device_path)  # reported until the result is registered
                 record, status = recover_sighting(self.server, case_number, sighting_number, operator,
                                                   work_file.parent, reason)
+            with ACTIVE_DEVICES_LOCK:
+                SAVING_DEVICES.discard(device_path)
             if status == "busy":  # a worker blocked in the kernel; retry once it is gone
                 threading.Timer(60.0, recovery_loop, args=(self.server,)).start()
             if record is not None:
@@ -2236,6 +2248,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 ACTIVE_SIGHTINGS.discard((case_key(case_number), sighting_number))
                 SCAN_PROCESSES.pop(device_path, None)
                 CANCELLED_SCANS.discard(device_path)
+                SAVING_DEVICES.discard(device_path)
             reservation.release()
 
     def _post_decision(self, media_id: int) -> None:

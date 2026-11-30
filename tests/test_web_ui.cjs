@@ -2861,3 +2861,25 @@ test('cancelling a running sighting needs a second deliberate click', async t =>
   await page.waitForFunction(() => document.querySelector('button[data-cancel-device]')?.disabled);
   assert.deepEqual(bodies, [{ device_path: '/dev/sdx' }]);
 });
+
+test('storing a partial result is shown as unfinished, without cancel button or invented progress', async t => {
+  const { page } = await setup(t);
+  const device = { path: '/dev/sdx', vendor: 'V', model: 'M', serial: 'S', size: 8, media_type: 'usb', scan_supported: true, media_identity: 'kernel:1' };
+  await page.evaluate(device => {
+    activeCaseNumber = 'TEST'; activeOperator = 'HL'; serverActiveCase = { case_number: 'TEST', operator: 'HL' }; updateStartOverlay();
+    runningPaths.add(device.path);
+    renderDevices([device], [device.path], [device.path], [device.path]);
+  }, device);
+  const card = page.locator('.device-card');
+  assert.equal(await card.getAttribute('data-state'), 'saving');
+  const text = await card.textContent();
+  assert.match(text, /TEILERGEBNIS WIRD GESPEICHERT/);
+  assert.match(text, /ERFASSUNG BEENDET/);
+  assert.match(text, /NOCH NICHT ABGESCHLOSSEN/);
+  assert.match(text, /GESPERRT/);
+  assert.doesNotMatch(text, /%|FERTIG/);
+  assert.equal(await page.locator('button[data-cancel-device]').count(), 0);
+  assert.equal(await page.locator('button[data-scan-device]').isDisabled(), true);
+  await page.evaluate(device => { runningPaths.delete(device.path); renderDevices([device], [], [], []); }, device);
+  assert.equal(await card.getAttribute('data-state'), 'ready');
+});

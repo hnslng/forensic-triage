@@ -1,4 +1,5 @@
 """Action coordination: deterministic races over real HTTP; dangerous actions are simulated."""
+import fcntl
 import json
 import os
 import sqlite3
@@ -27,7 +28,7 @@ OFFLINE = {"body": b"PK\x03\x04synthetic", "raw_type": "application/octet-stream
 
 @pytest.fixture(autouse=True)
 def isolated(server, monkeypatch):
-    for name in ("QUARANTINED_DEVICES", "EJECTING_DEVICES", "CANCELLED_SCANS", "OWNED_GUARDS", "ACTIVE_SIGHTINGS"):
+    for name in ("QUARANTINED_DEVICES", "EJECTING_DEVICES", "CANCELLED_SCANS", "SAVING_DEVICES", "OWNED_GUARDS", "ACTIVE_SIGHTINGS"):
         monkeypatch.setattr(web, name, set())
     monkeypatch.setattr(web, "CASE_WORK", web.Counter())
     monkeypatch.setattr(web, "SCAN_PROCESSES", {})
@@ -257,7 +258,22 @@ def test_abandoned_update_guard_expires_but_a_running_updater_keeps_it(server, m
     web.OWNED_GUARDS.add(str(server.update_guard_file))  # an upload is still being received
     assert web.update_guard_active(server)
     web.OWNED_GUARDS.clear()
+    server.update_guard_file.touch()
+    os.utime(server.update_guard_file, (time.time() - 120, time.time() - 120))
+    with web.UPDATER_LOCK_FILE.open("w") as updater:  # the updater script holds its own lock
+        fcntl.flock(updater, fcntl.LOCK_EX)
+        assert web.update_guard_active(server) and server.update_guard_file.exists()
     assert not web.update_guard_active(server) and not server.update_guard_file.exists()
+
+
+def test_updater_lock_path_matches_the_script_and_ignores_the_environment(monkeypatch):
+    import importlib.util
+    spec = importlib.util.find_spec("forensic_triage.web")
+    source = Path(spec.origin).read_text(encoding="utf-8")
+    script = (Path(__file__).resolve().parents[1] / "scripts/update_triagebox.sh").read_text(encoding="utf-8")
+    assert 'LOCK_FILE="/run/forensic-triage-update.lock"' in script
+    assert 'UPDATER_LOCK_FILE = Path("/run/forensic-triage-update.lock")' in source
+    assert "FORENSIC_TRIAGE_UPDATE_LOCK_FILE" not in source
 
 
 def test_activating_oneshot_update_unit_counts_as_running(monkeypatch):
@@ -351,6 +367,34 @@ def test_service_restart_recovers_orphaned_sightings_once(server, monkeypatch, m
     audit = (server.case_store.case_path("SYNTH") / "audit.log").read_text()
     assert audit.count('"scan_interrupted"') == 1 and "service_restart" in audit
     assert not list(server.case_store.root.glob("*/media/*/scans/*/inventory.work*"))
+
+
+def test_saving_a_partial_result_is_reported_and_keeps_actions_locked(server, monkeypatch, medium):
+    use_synthetic_worker(monkeypatch, medium, "kill@records:45", batch=10)
+    monkeypatch.setattr(web, "run_isolated_scan", __import__("forensic_triage.scan_process").scan_process.run_isolated_scan)
+    monkeypatch.setattr(web.subprocess, "run", subprocess.run)
+    entered, release = threading.Event(), threading.Event()
+    recover = web.recover_sighting
+
+    def slow(*args, **kwargs):
+        entered.set()
+        assert release.wait(20)
+        return recover(*args, **kwargs)
+
+    monkeypatch.setattr(web, "recover_sighting", slow)
+    first, second = clients(server)
+    scan = Running(first.call, "POST", "/api/scans", SCAN)
+    assert entered.wait(20)
+    state = second.call("GET", "/api/status")[1]
+    assert state["saving_devices"] == ["/dev/sdx"] == state["active_devices"]
+    assert second.call("POST", "/api/scans/cancel", {"device_path": "/dev/sdx"})[0] == 409
+    assert second.call("POST", "/api/system/power", {"action": "reboot", "confirmation": "reboot"})[0] == 409
+    assert second.call("POST", "/api/scans", SCAN)[0] == 409
+    release.set()
+    status, body, _ = scan.finish()
+    assert status == 201 and body["interrupted"] == "worker_failed"
+    wait_for(lambda: not web.active_device_paths())
+    assert second.call("GET", "/api/status")[1]["saving_devices"] == []
 
 
 @pytest.mark.parametrize("step", ["record_scan_failure", "refresh_exports"])

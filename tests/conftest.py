@@ -7,10 +7,12 @@ import os
 
 import pytest
 
+from forensic_triage import web
+
 
 @pytest.fixture(autouse=True)
 def isolated_system_state(monkeypatch, tmp_path_factory):
     for name in [key for key in os.environ if key.startswith("FORENSIC_TRIAGE_")]:
         monkeypatch.delenv(name)
     private = tmp_path_factory.mktemp("system-state")
-    monkeypatch.setenv("FORENSIC_TRIAGE_UPDATE_LOCK_FILE", str(private / "update.lock"))
+    monkeypatch.setattr(web, "UPDATER_LOCK_FILE", private / "update.lock")

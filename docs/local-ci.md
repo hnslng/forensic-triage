@@ -24,7 +24,7 @@ SSH-Konfiguration, VM-Skripte, Snapshots und die Integrations-Harness liegen **a
 | `scripts/ci/test-full.sh` | Mac oder VM | zusätzlich alle Browserregressionen in Chromium und WebKit |
 | `scripts/ci/remote.sh quick\|full\|linux [REF\|WORKTREE]` | Mac → DEV | Stufe für einen Commit in der DEV-VM; Bericht wird zurückkopiert |
 | `scripts/ci/test-linux-integration.sh` | nur root, markierte Test-VM | Root-Schritte des Workflows und VM-Harness (virtuelle USB-Sticks, Hashvergleich, Parser-Sandbox) |
-| `scripts/ci/test-release.sh [REF]` | Mac → DEV | `full`, `linux`, Neuinstallation (auch Medien ohne Partitionstabelle), Online- und Offline-Update vom Vorgänger und vom letzten Release, Erhalt vorhandener Testfalldaten, Dienstscans |
+| `scripts/ci/test-release.sh [REF]` | Mac → DEV | `full`, `linux`, Neuinstallation (auch Medien ohne Partitionstabelle), Online- und Offline-Update vom Vorgänger und vom letzten Release, jeweils mit Erhalt von Testfalldaten, Konfiguration und Zugangsdaten sowie Schutz- und Sperrenprüfung, Dienstscans |
 | `scripts/deploy-test-vm.sh REF` | Mac → LIVE | kontrolliertes Deployment |
 
 Ohne `--ref` prüfen `test-quick.sh` und `test-full.sh` eine Kopie des Arbeitsverzeichnisses. `TBX_CI_PYTHON` wählt den Interpreter (mindestens 3.11), `TBX_CI_VENV` verwendet eine vorhandene Umgebung wieder (dann ohne Installationsprüfung). Node und das Netz für `pip` und `npm` werden benötigt.

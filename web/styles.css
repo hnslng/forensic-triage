@@ -116,7 +116,7 @@ h1 span { color: var(--acid); }
 .device-card-top b { color: var(--amber); font-size: 11px; }
 .device-card-top em { margin-left: auto; color: var(--acid); font-size: 11px; font-style: normal; font-weight: 800; }
 .device-led { width: 10px; height: 10px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 10px var(--amber); }
-.device-card[data-state="scanning"] .device-led { background: #ffe45b; box-shadow: 0 0 12px #ffe45b; animation: pulse .7s infinite alternate; }
+.device-card[data-state="scanning"] .device-led, .device-card[data-state="saving"] .device-led { background: #ffe45b; box-shadow: 0 0 12px #ffe45b; animation: pulse .7s infinite alternate; }
 .device-card[data-state="complete"] .device-led { background: var(--acid); box-shadow: 0 0 12px var(--acid); }
 .device-card[data-state="error"] .device-led, .device-card[data-state="timeout"] .device-led { background: var(--danger); box-shadow: 0 0 12px var(--danger); }
 .device-card[data-state="unavailable"] .device-led { background: var(--muted); box-shadow: none; }
@@ -132,11 +132,13 @@ h1 span { color: var(--acid); }
 .device-state small:empty { display: none; }
 .device-card[data-state="error"] .device-state b, .device-card[data-state="timeout"] .device-state b { color: var(--danger); }
 .device-card[data-state="unavailable"] .device-state b { color: var(--muted); }
+.device-card[data-state="saving"] .device-state { display: block; }
+.device-card[data-state="saving"] .device-state b { color: #ffe45b; }
 .device-progress { height: 13px; margin-top: 10px; padding: 2px; overflow: hidden; border: 1px solid var(--line); }
 .device-progress i { display: block; width: 8%; height: 100%; background: var(--amber); }
-.device-card[data-state="scanning"] { border-color: #ffe45b; }
+.device-card[data-state="scanning"], .device-card[data-state="saving"] { border-color: #ffe45b; }
 .device-card[data-state="timeout"] { border-color: var(--danger); }
-.device-card[data-state="scanning"] .device-progress i { animation: scan-progress 1.2s ease-in-out infinite; background: #ffe45b; }
+.device-card[data-state="scanning"] .device-progress i, .device-card[data-state="saving"] .device-progress i { animation: scan-progress 1.2s ease-in-out infinite; background: #ffe45b; }
 .device-card[data-state="complete"] { border-color: var(--acid); }
 .device-card[data-state="complete"] .device-progress i { width: 100%; background: var(--acid); }
 @keyframes scan-progress { 0% { width: 10%; transform: translateX(-110%); } 60% { width: 70%; } 100% { width: 25%; transform: translateX(420%); } }

@@ -80,7 +80,7 @@ Regulär vorhandene versteckte Dateien und Ordner erscheinen im Metadateninventa
 
 ## Unterbrochene Sichtungen (ab Alpha 89)
 
-Eine laufende Sichtung lässt sich an der Medienkarte mit **SICHTUNG ABBRECHEN** und anschließender Bestätigung beenden. Bereits gespeicherte Datensätze erscheinen als unvollständige Sichtung. Nach Zeitlimit, Absturz, Neustart oder gezogenem Stick gilt dasselbe; nach einem Neustart wird das Teilergebnis beim Dienststart ergänzt. Die Anzeige nennt Grund, erfasste Anzahl und welche Auswertungen fehlen. Für „Nicht sichern“ bleiben Bestätigung und Begründung nötig. Eine erneute Untersuchung ist immer eine neue Sichtung.
+Eine laufende Sichtung lässt sich an der Medienkarte mit **SICHTUNG ABBRECHEN** und anschließender Bestätigung beenden. Bereits gespeicherte Datensätze erscheinen als unvollständige Sichtung. Nach Zeitlimit, Absturz, Neustart oder gezogenem Stick gilt dasselbe; nach einem Neustart wird das Teilergebnis beim Dienststart ergänzt. Die Anzeige nennt Grund, erfasste Anzahl und welche Auswertungen fehlen. Für „Nicht sichern“ bleiben Bestätigung und Begründung nötig. Eine erneute Untersuchung ist immer eine neue Sichtung. Während nach einer Unterbrechung gespeichert wird, zeigt die Medienkarte **TEILERGEBNIS WIRD GESPEICHERT**; das kann bei großen Beständen mehrere Minuten dauern. Update, Neustart und Fallentfernen bleiben so lange gesperrt.
 
 ## 5. Entscheidung dokumentieren
 

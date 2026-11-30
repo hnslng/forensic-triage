@@ -8,6 +8,7 @@ Robuste Inventarisierung und Betriebssicherheit. Einzelheiten: `docs/inventory-a
 
 - **Teilinventar:** Datensätze werden während der Sichtung stapelweise in einer Arbeitsdatenbank auf der Box gespeichert. Nach Zeitlimit, Abbruch, Absturz, Neustart, entferntem Medium oder vollem Speicher entsteht ein ausdrücklich unvollständiges Ergebnis. Bei Identitätsabweichung wird weiterhin alles verworfen.
 - **Abbrechen:** Laufende Sichtungen lassen sich in der Oberfläche (zwei Klicks) abbrechen.
+- **Speichern sichtbar:** Wird nach einer Unterbrechung das Teilergebnis gespeichert, zeigt die Medienkarte dies ausdrücklich als nicht abgeschlossen, ohne Abbruchknopf und ohne Prozentwert.
 - **Speicher und Tempo:** Abschluss in einem Durchlauf, vorbereitete Stichwort-, Krypto- und Backup-Regeln, paginierter Explorer-Index für große Inventare, ZIP-Export und Zwischenindizes auf dem Datenträger.
 - **Aktionssperren:** Sichtung, Update, Neustart, Auswurf, Falllöschung und Wiederherstellung schließen sich atomar und prozessübergreifend aus. Behoben: laufende Updatedienste („activating“) wurden nicht erkannt; die Wächterdatei konnte nach deaktivierten Updates liegen bleiben.
 - **Datenträger ohne Partitionstabelle:** FAT, exFAT, NTFS und ext2/3/4 direkt auf dem Gerät werden gesichtet; alles Uneindeutige wird abgewiesen.
