@@ -102,7 +102,7 @@ def test_running_sighting_blocks_every_conflicting_action(server, monkeypatch, n
     finally:
         gate.open.set()
         scan.finish()
-    assert web.active_device_paths() == [] and not web.CASE_WORK
+    wait_for(lambda: not web.active_device_paths() and not web.CASE_WORK)
 
 
 @pytest.mark.parametrize("name", ["reboot", "poweroff", "online_update"])
@@ -207,7 +207,7 @@ def test_every_scan_failure_releases_all_locks(server, monkeypatch, error):
 
     monkeypatch.setattr(web, "run_isolated_scan", worker)
     assert client.call("POST", "/api/scans", SCAN)[0] in (500, 504)
-    assert web.active_device_paths() == [] and not web.ACTIVE_SIGHTINGS
+    wait_for(lambda: not web.active_device_paths() and not web.ACTIVE_SIGHTINGS)  # released after the answer
     with actions.HeldLocks(actions.lock_directory(server.update_guard_file)) as locks:
         assert locks.acquire(actions.ACTIVITY_LOCK, shared=False)
         assert locks.acquire(actions.device_lock_name("/dev/sdx"), shared=False)
@@ -297,7 +297,8 @@ def test_cancel_stores_the_partial_inventory(server, monkeypatch, medium, tmp_pa
     assert status == 201 and body["interrupted"] == "cancelled"
     assert body["summary"]["scan_status"] == "partial" and body["summary"]["file_count"] > 0
     assert body["summary"]["scan_interruption"]["reason_label"] == "Sichtung abgebrochen"
-    assert web.quarantined_device_paths() == [] and web.active_device_paths() == []
+    wait_for(lambda: not web.active_device_paths())
+    assert web.quarantined_device_paths() == []
     # "Nicht sichern" still needs the explicit acknowledgement.
     decision = {"decision": "not_selected", "reason_code": "technical", "reason_note": "x", "operator": "T",
                 "evidence_number": None, "specialist_name": None, "quality_status": "partial"}

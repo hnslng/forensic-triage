@@ -223,6 +223,8 @@ class _Media:
                 binding.verify("vor_dateisystempruefung")
                 return [self._direct_volume(direct_filesystem(self.device))], "direct_filesystem"
             except UnsupportedLayoutError as exc:
+                if self.mode == "fast":
+                    raise  # without a kernel partition there is nothing that could be mounted
                 probe_error = exc  # TSK may still recognise a table the kernel does not
         if binding is not None:
             binding.verify("vor_partitionsanalyse")

@@ -125,4 +125,5 @@ def test_damaged_table_is_reported_and_nothing_is_mounted(monkeypatch, tmp_path)
     run, calls, mounted = prepare(monkeypatch, tmp_path, probe)
     with pytest.raises(layout.UnsupportedLayoutError, match="Partitionstabelle"):
         run()
-    assert not mounted and [args[0] for args in calls] == ["mmls"]
+    # Not even TSK is asked: the kernel offers nothing that could be mounted.
+    assert not mounted and calls == []

@@ -1745,6 +1745,8 @@ class TriageHandler(BaseHTTPRequestHandler):
         temporary: Path | None = None
         worker_started = False
         guard_claimed = False
+        # Answered only after temporary files and the reservation are settled.
+        status, answer = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "OFFLINE-UPDATE FEHLGESCHLAGEN"}
         try:
             refusal = claim_update_guard(self.server)
             if refusal:
@@ -1788,11 +1790,11 @@ class TriageHandler(BaseHTTPRequestHandler):
                 raise
             worker_started = True
             diag.event("UPDATE", "Offline-Update-Paket angenommen", level="warning")
-            self._json(HTTPStatus.ACCEPTED, {"update": read_update_status(), "action": "offline"})
+            status, answer = HTTPStatus.ACCEPTED, {"update": read_update_status(), "action": "offline"}
         except ValueError as exc:
-            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            status, answer = HTTPStatus.BAD_REQUEST, {"error": str(exc)}
         except (OSError, subprocess.SubprocessError) as exc:
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"OFFLINE-UPDATE NICHT VERFÜGBAR: {exc}"})
+            status, answer = HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"OFFLINE-UPDATE NICHT VERFÜGBAR: {exc}"}
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -1800,6 +1802,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 if not worker_started:
                     self.server.update_guard_file.unlink(missing_ok=True)
                 OWNED_GUARDS.discard(str(self.server.update_guard_file))
+        self._json(status, answer)
 
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._guard("DELETE"):
