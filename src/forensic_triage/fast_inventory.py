@@ -5,20 +5,26 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import contextvars
 import ctypes
 import errno
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from .classifier import classify, original_extension_for
 from .commands import run_command
 from .container_inventory import ContainerLimits, index_containers
-from .device import SafetyError, enforce_read_only
+from .device import ForeignMountError, IdentityMismatchError, SafetyError, enforce_read_only
 from .period import evaluate_file_period
 from .scan_quality import InventoryErrors
-from .container_inventory import empty_catalog
+from .container_inventory import SUPPORTED_CONTAINER_EXTENSIONS, empty_catalog
 from .evidence_access import TSK_TYPE_FOR_OBJECT, object_type_for_mode
+from .work_inventory import InventoryStopped, WorkInventory
+
+# Set by the scanner: records go straight to the durable work inventory instead of lists.
+RECORD_SINK: contextvars.ContextVar[WorkInventory | None] = contextvars.ContextVar("record_sink", default=None)
 
 
 class InventoryCleanupError(SafetyError):
@@ -168,16 +174,24 @@ def partition_path_for_start(device: Path, start_sector: int) -> Path:
 
 def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] | None = None,
                    read_errors: list[dict[str, Any]] | InventoryErrors | None = None,
-                   special_entries: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   special_entries: list[dict[str, Any]] | None = None,
+                   sink: WorkInventory | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect active file metadata without opening file contents.
 
     ``files`` contains only regular files and ``directories`` only real
     directories. Symlinks (to files or directories), FIFOs, sockets and device
     nodes are never followed or opened; they go to ``special_entries`` as
     documented filesystem objects and do not count as files or file bytes.
+
+    With ``sink`` every record is handed to the work inventory as it is found and
+    the returned lists stay empty; classification and period evaluation then
+    happen when the artifacts are written.
     """
     files: list[dict[str, Any]] = []
     directories: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    if sink is not None:
+        files, directories, special_entries = sink.files, sink.directories, sink.objects
     def record_error(exc: OSError, path: Path, kind: str) -> None:
         if read_errors is None:
             raise exc  # Callers without an error channel must not get silent partial results.
@@ -247,6 +261,8 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
                     special_entries.append(_special_record(path, relative, partition_slot, stat, object_type))
                 continue
             extension, category = classify(relative)
+            if sink is not None and extension in SUPPORTED_CONTAINER_EXTENSIONS:
+                candidates.append({"path": relative, "extension": extension})
             record = {
                     "partition_slot": partition_slot,
                     "path": relative,
@@ -264,9 +280,14 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
                     "ctime": stat["ctime"],
                     "crtime": stat["crtime"],
                 }
-            if case_period:
+            if case_period and sink is None:
                 record.update(evaluate_file_period(record, case_period))
             files.append(record)
+        if sink is not None:
+            sink.tick()
+    if sink is not None:
+        sink.container_candidates = candidates
+        return [], []
     return files, directories
 
 
@@ -275,8 +296,6 @@ MOUNT_BASE_OPTIONS = "ro,nosuid,nodev,noexec"
 
 def _verify_mount_source(mount_info: dict[str, Any], mountpoint: Path, expected_source: str) -> None:
     """The mounted filesystem must come from exactly the verified partition node."""
-    from .device import IdentityMismatchError
-
     def majmin(value: int) -> str:
         return f"{os.major(value)}:{os.minor(value)}"
 
@@ -318,6 +337,7 @@ def readonly_mount_inventory(
         raise SafetyError("root privileges are required for read-only mount inventory")
     # Verify the exact block node that will be mounted, including child partitions.
     enforce_read_only(partition_device)
+    sink = RECORD_SINK.get()
     mountpoint = Path(tempfile.mkdtemp(prefix="forensic-triage-", dir="/mnt"))
     mounted = False
     files, directories, mount_info, containers = [], [], {}, empty_catalog()
@@ -342,13 +362,24 @@ def readonly_mount_inventory(
             _verify_mount_source(mount_info, mountpoint, expected_source)
         read_errors = InventoryErrors()
         special_entries: list[dict[str, Any]] = []
-        files, directories = inventory_tree(mountpoint, partition_slot, case_period, read_errors,
-                                            special_entries=special_entries)
-        mount_info.update(read_errors.snapshot())
-        mount_info["filesystem_objects"] = special_entries
         mount_info["mount_options_requested"] = requested_options
         try:
-            containers = index_containers(mountpoint, files, partition_slot, container_limits)
+            if sink is not None:
+                sink.errors = read_errors
+            files, directories = inventory_tree(mountpoint, partition_slot, case_period, read_errors,
+                                                special_entries=special_entries, sink=sink)
+            if sink is not None:
+                sink.checkpoint()
+                sink.walk_finished(partition_slot)
+        except InventoryStopped as exc:
+            mount_info.update(read_errors.snapshot())
+            mount_info.update(interrupted=True, stop_reason=exc.reason)
+            return files, directories, mount_info, empty_catalog("failed")
+        mount_info.update(read_errors.snapshot())
+        mount_info["filesystem_objects"] = special_entries
+        try:
+            candidates = sink.container_candidates if sink is not None else files
+            containers = index_containers(mountpoint, candidates, partition_slot, container_limits)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             read_errors.record("other", ".", OSError(None, "Container-Metadaten konnten nicht vollständig erfasst werden."))
             mount_info.update(read_errors.snapshot())
@@ -357,15 +388,21 @@ def readonly_mount_inventory(
             containers = empty_catalog("failed")
         return files, directories, mount_info, containers
     finally:
+        # A lost or foreign medium must stay the reported error, even if cleanup fails too.
+        binding_lost = isinstance(sys.exc_info()[1], (IdentityMismatchError, ForeignMountError))
         if mounted:
             try:
                 run_command(["umount", str(mountpoint)])
             except Exception as exc:
                 mount_info["cleanup_failed"] = True
                 mount_info["cleanup_error"] = str(exc)
-                raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc
-        try:
-            mountpoint.rmdir()
-        except OSError as exc:
-            mount_info["cleanup_failed"] = True
-            raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc
+                if not binding_lost:
+                    raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc
+                mounted = None
+        if mounted is not None:
+            try:
+                mountpoint.rmdir()
+            except OSError as exc:
+                mount_info["cleanup_failed"] = True
+                if not binding_lost:
+                    raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc

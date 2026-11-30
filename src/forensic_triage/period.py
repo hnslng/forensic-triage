@@ -101,22 +101,32 @@ def evaluate_file_period(file_record: dict[str, Any], case_period: dict[str, Any
     return result
 
 
-def timestamp_coverage(files: list[dict[str, Any]], case_period: dict[str, Any] | None) -> dict[str, int]:
-    result = {"files_total": len(files), "files_with_any_timestamp": 0}
-    for label in "B M C A".split():
-        result[f"{label}_available"] = 0
-        result[f"{label}_invalid"] = 0
-    for item in files:
+class TimestampCoverage:
+    def __init__(self, case_period: dict[str, Any] | None) -> None:
+        self.case_period = case_period
+        self.result = {"files_total": 0, "files_with_any_timestamp": 0}
+        for label in "B M C A".split():
+            self.result[f"{label}_available"] = 0
+            self.result[f"{label}_invalid"] = 0
+
+    def add(self, item: dict[str, Any]) -> None:
+        self.result["files_total"] += 1
         any_valid = False
         for field, label in TIMESTAMP_TYPES:
-            _parsed, status = parse_timestamp(item.get(field), case_period)
+            _parsed, status = parse_timestamp(item.get(field), self.case_period)
             if status == "valid":
-                result[f"{label}_available"] += 1
+                self.result[f"{label}_available"] += 1
                 any_valid = True
             elif status == "invalid":
-                result[f"{label}_invalid"] += 1
-        result["files_with_any_timestamp"] += int(any_valid)
-    return result
+                self.result[f"{label}_invalid"] += 1
+        self.result["files_with_any_timestamp"] += int(any_valid)
+
+
+def timestamp_coverage(files: list[dict[str, Any]], case_period: dict[str, Any] | None) -> dict[str, int]:
+    coverage = TimestampCoverage(case_period)
+    for item in files:
+        coverage.add(item)
+    return coverage.result
 
 
 def period_timezone_info() -> dict[str, Any]:

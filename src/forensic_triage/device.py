@@ -86,6 +86,10 @@ class IdentityMismatchError(SafetyError):
         self.observed = observed
 
 
+class DeviceRemovedError(IdentityMismatchError):
+    """The bound medium disappeared; nothing else has taken its place."""
+
+
 class IdentityInsufficientError(SafetyError):
     """No identity feature is strong enough to bind the inventory to one medium."""
 
@@ -240,8 +244,12 @@ class DeviceBinding:
         if not problems and full:
             observed = identity_snapshot(self.device)
             problems = compare_identity(self.confirmed, observed)
-        self.checkpoints.append({"stage": stage, "full": full, "ok": not problems})
+        # Inventory checkpoints are frequent; only failing ones are listed individually.
+        if not stage.startswith("checkpoint:") or problems:
+            self.checkpoints.append({"stage": stage, "full": full, "ok": not problems})
         if problems:
+            if all(item.get("observed") is None for item in problems):
+                raise DeviceRemovedError(stage, problems, self.confirmed)
             raise IdentityMismatchError(stage, problems, self.confirmed)
 
     def verify_partition(self, partition_device: Path, start_sector: int | None) -> str:

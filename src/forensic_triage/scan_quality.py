@@ -12,6 +12,25 @@ LABELS = {
 INCOMPLETE_NOTICE = "Die Sichtung ist unvollständig. Nicht erfasste Dateien und Inhalte können nicht ausgeschlossen werden."
 NO_INVENTORY = "Kein auswertbares Dateiinventar erstellt."
 
+# Why a sighting ended before its inventory was complete.
+INTERRUPTION_LABELS = {
+    "timeout": "Zeitlimit erreicht",
+    "cancelled": "Sichtung abgebrochen",
+    "worker_failed": "Scanprozess unerwartet beendet",
+    "service_restart": "Webdienst oder Gerät wurde neu gestartet",
+    "storage_full": "Lokaler Speicherplatz erschöpft",
+    "device_removed": "Datenträger wurde entfernt",
+}
+
+
+def interruption_message(interruption: dict[str, Any]) -> str:
+    label = INTERRUPTION_LABELS.get(str(interruption.get("reason")), "Sichtung unterbrochen")
+    files = int(interruption.get("captured_files") or 0)
+    count = f"{files:,}".replace(",", ".")
+    stored = "1 Datei wurde erfasst und gespeichert." if files == 1 else f"{count} Dateien wurden erfasst und gespeichert."
+    origin = " Wiederhergestellt aus dem letzten Checkpoint." if interruption.get("recovered") else ""
+    return f"Sichtung unvollständig – {label}. {stored}{origin} {INCOMPLETE_NOTICE}"
+
 
 class InventoryErrors:
     """Count every error, retaining at most 50 relative-path examples."""
@@ -101,6 +120,10 @@ def apply_scan_quality(summary: dict[str, Any], partitions: list[dict[str, Any]]
         status = "partial" if any(s in {"ok", "partial"} for s in statuses) else "failed"
     if stored == "failed":
         status = "failed"
+    interruption = summary.get("scan_interruption")
+    if isinstance(interruption, dict) and status != "failed":
+        # An interrupted sighting is never complete, whatever its partitions say.
+        status = "partial"
     archive_notice = ""
     archives = summary.get("archive_search")
     if isinstance(archives, dict) and not archives.get("complete", True):
@@ -121,7 +144,8 @@ def apply_scan_quality(summary: dict[str, Any], partitions: list[dict[str, Any]]
                    scan_affected_partitions=affected,
                    scan_inventory_present=summary.get("scan_inventory_present", True),
                    scan_archive_notice=archive_notice,
-                   scan_quality_message="" if status == "complete" else INCOMPLETE_NOTICE,
+                   scan_quality_message=("" if status == "complete" else interruption_message(interruption)
+                                         if isinstance(interruption, dict) else INCOMPLETE_NOTICE),
                    scan_quality_action="Verbindung prüfen und eine erneute Sichtung in Betracht ziehen." if status != "complete" else "")
 
 

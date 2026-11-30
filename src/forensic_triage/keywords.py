@@ -96,27 +96,37 @@ def save_profile(directory: Path, profile_id: str | None, name: str, keywords: l
     return load_profile(path)
 
 
-def match_keywords(path: str, keywords: list[str]) -> list[str]:
-    def forms(value: str) -> tuple[str, str]:
-        folded = unicodedata.normalize("NFKC", value).casefold()
-        german = folded.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
-        compact = "".join(character for character in german if character.isalnum())
-        return german, compact
+def _forms(value: str) -> tuple[str, str]:
+    folded = unicodedata.normalize("NFKC", value).casefold()
+    german = folded.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+    compact = "".join(character for character in german if character.isalnum())
+    return german, compact
 
-    folded_path, compact_path = forms(path)
-    matches: list[str] = []
-    for keyword in keywords:
-        folded_keyword, compact_keyword = forms(keyword)
-        if folded_keyword in folded_path or (compact_keyword and compact_keyword in compact_path):
-            matches.append(keyword)
-    return matches
+
+class KeywordMatcher:
+    """Keywords prepared once; matching semantics are those of :func:`match_keywords`."""
+
+    def __init__(self, keywords: list[str]) -> None:
+        self._prepared = [(keyword, *_forms(keyword)) for keyword in keywords]
+
+    def match(self, path: str) -> list[str]:
+        if not self._prepared:
+            return []
+        folded_path, compact_path = _forms(path)
+        return [keyword for keyword, folded, compact in self._prepared
+                if folded in folded_path or (compact and compact in compact_path)]
+
+
+def match_keywords(path: str, keywords: list[str]) -> list[str]:
+    return KeywordMatcher(keywords).match(path)
 
 
 def build_hits(files: list[dict[str, Any]], keywords: list[str]) -> dict[str, Any]:
     by_keyword = {keyword: [] for keyword in keywords}
+    matcher = KeywordMatcher(keywords)
     for item in files:
         path = str(item["path"])
-        for keyword in match_keywords(path, keywords):
+        for keyword in matcher.match(path):
             by_keyword[keyword].append(path)
     return {
         "total_matches": sum(len(paths) for paths in by_keyword.values()),

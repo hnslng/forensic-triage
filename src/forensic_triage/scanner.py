@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -13,31 +12,25 @@ from pathlib import Path
 from typing import Any
 
 from .commands import run_command
-from .container_inventory import (
-    ContainerLimits,
-    archive_encryption_summary,
-    archive_search_summary,
-    empty_catalog,
-    merge_catalogs,
-    virtual_files,
-)
-from .backup_detection import find_backup_hints, summarize_backup_hints
-from .crypto_rules import bundled_rules, find_file_hints
+from .container_inventory import ContainerLimits, empty_catalog
+from .crypto_rules import bundled_rules
 from .device import (
-    ForeignMountError, IdentityInsufficientError, IdentityMismatchError, SafetyError, confirm_identity,
-    enforce_read_only, host_mounts_for, inspect_device,
+    DeviceRemovedError, ForeignMountError, IdentityInsufficientError, IdentityMismatchError, SafetyError,
+    confirm_identity, enforce_read_only, host_mounts_for, inspect_device,
 )
-from .evidence_access import ACCESS_LAYER_VERSION, object_type_for_tsk
+from .evidence_access import object_type_for_tsk
 from .filesystem import filesystem_type, parse_fls
-from .fast_inventory import InventoryCleanupError, partition_path_for_start, readonly_mount_inventory
-from .keywords import build_hits, load_profile
+from .fast_inventory import RECORD_SINK, InventoryCleanupError, partition_path_for_start, readonly_mount_inventory
+from .finalize import SCANNER_SECURITY_VERSION, finalize, publish
+from .keywords import load_profile
+from .layout import DIRECT_SLOT, UnsupportedLayoutError, confirm_tsk_type, direct_filesystem
 from .partitions import parse_mmls
-from .reporting import sanitize, undecodable_names, write_files_csv, write_json
-from .statistics import summarize
-from .scan_quality import apply_scan_quality, partition_status
+from .reporting import write_json
 from .validation import compare_expected
-from .settings import apply_catalog, catalog_snapshot, load_catalog
-from .period import evaluate_file_period, period_snapshot, timestamp_coverage
+from .settings import catalog_snapshot, load_catalog
+from .scan_quality import partition_status
+from .period import period_snapshot
+from .work_inventory import InventoryStopped, ScanLock, WorkInventory
 
 
 def _command(args: list[str]) -> str:
@@ -65,7 +58,6 @@ def _mount_quality(partition, info):
         partition["scan_status"] = "partial" if info.get("inventory_successful_entries", 0) else "failed"
 
 
-SCANNER_SECURITY_VERSION = 2  # 1 = up to Alpha 86, 2 = Alpha 87 access/identity protections
 JOURNAL_SAFE_OPTIONS = {"ext3": "noload", "ext4": "noload", "xfs": "norecovery"}
 
 
@@ -178,6 +170,195 @@ def _inventory_optical_medium(
         raise
 
 
+def _push(work: WorkInventory, slot: str, files: list[dict[str, Any]], directories: list[dict[str, Any]],
+          objects: list[dict[str, Any]]) -> None:
+    """Commit records that a parser returned as lists (TSK mode, tests)."""
+    for collector, records in ((work.files, files), (work.directories, directories), (work.objects, objects)):
+        for record in records:
+            record.setdefault("partition_slot", slot)
+            collector.append(record)
+
+
+class _Media:
+    """Inventory every allocated volume of one medium into the work database."""
+
+    def __init__(self, device: Path, mode: str, raw_dir: Path, case_period, binding, work: WorkInventory,
+                 logger: logging.Logger) -> None:
+        self.device, self.mode, self.raw_dir = device, mode, raw_dir
+        self.case_period, self.binding, self.work, self.logger = case_period, binding, work, logger
+        self.partitions: list[dict[str, Any]] = []
+        self.containers: dict[str, Any] = {}
+
+    def _walked(self, slot: str, containers: dict[str, Any], complete: bool = True) -> None:
+        self.work.checkpoint()
+        if slot not in (self.work.get_meta("walked_partitions") or []):
+            self.work.walk_finished(slot)
+        if complete:
+            self.containers[slot] = containers
+            self.work.set_meta("containers", self.containers)
+
+    def _save_partitions(self) -> None:
+        self.work.set_meta("partitions", [{key: value for key, value in part.items() if key != "filesystem_objects"}
+                                          for part in self.partitions])
+
+    def optical(self) -> None:
+        self.work.begin_partition("OPT")
+        self.work.set_meta("partitions", [{"slot": "OPT", "location": "whole_medium", "allocated": True,
+                                           "description": "Optical medium"}])
+        files, directories, self.partitions, containers = _inventory_optical_medium(
+            self.device, self.mode, self.raw_dir, self.case_period, self.binding)
+        objects = [item for part in self.partitions for item in part.pop("filesystem_objects", []) or []]
+        _push(self.work, "OPT", files, directories, objects)
+        self._save_partitions()
+        if self.work.stopped is None:
+            self._walked("OPT", containers)
+
+    def _volumes(self) -> tuple[list[dict[str, Any]], str]:
+        """Partitions from the table, or the one filesystem that lies directly on the disk."""
+        binding = self.binding
+        probe_error: UnsupportedLayoutError | None = None
+        if binding is not None and not binding.confirmed.get("partitions") \
+                and not binding.confirmed.get("partition_table_type"):
+            try:
+                binding.verify("vor_dateisystempruefung")
+                return [self._direct_volume(direct_filesystem(self.device))], "direct_filesystem"
+            except UnsupportedLayoutError as exc:
+                probe_error = exc  # TSK may still recognise a table the kernel does not
+        if binding is not None:
+            binding.verify("vor_partitionsanalyse")
+        try:
+            mmls_output = _command(["mmls", str(self.device)])
+            partitions = parse_mmls(mmls_output)
+        except (subprocess.CalledProcessError, ValueError) as exc:
+            if probe_error is not None:
+                raise probe_error from exc
+            if binding is not None:
+                raise UnsupportedLayoutError(
+                    "damaged_partition_table",
+                    f"Partitionsanalyse (mmls) fehlgeschlagen; Partitionstabelle möglicherweise beschädigt. {exc}") from exc
+            try:
+                return [self._direct_volume(direct_filesystem(self.device))], "direct_filesystem"
+            except (OSError, UnsupportedLayoutError):
+                raise exc from None
+        if binding is not None:
+            binding.verify("nach_partitionsanalyse")
+        (self.raw_dir / "mmls.txt").write_text(mmls_output, encoding="utf-8", errors="surrogateescape")
+        if probe_error is not None and not any(part["allocated"] for part in partitions):
+            raise probe_error
+        return partitions, "partition_table"
+
+    @staticmethod
+    def _direct_volume(filesystem: str) -> dict[str, Any]:
+        # No partition exists, therefore no partition number, start sector or offset is recorded.
+        return {"slot": DIRECT_SLOT, "location": "whole_device", "layout": "direct_filesystem",
+                "description": "Dateisystem direkt auf dem Datenträger (keine Partitionstabelle)",
+                "allocated": True, "probed_filesystem": filesystem}
+
+    def block(self) -> str:
+        self.partitions, layout = self._volumes()
+        self._save_partitions()
+        binding, mode, work = self.binding, self.mode, self.work
+        limits = ContainerLimits.from_environment()
+        container_deadline = time.monotonic() + limits.seconds
+        indexed_containers = 0
+        indexed_entries = 0
+        for partition in self.partitions:
+            if not partition["allocated"]:
+                continue
+            slot = partition["slot"]
+            direct = partition.get("layout") == "direct_filesystem"
+            offset = [] if direct else ["-o", str(partition["start_sector"])]
+            work.begin_partition(slot)
+            try:
+                fsstat_output = _command(["fsstat", *offset, str(self.device)])
+                (self.raw_dir / f"fsstat_{slot}.txt").write_text(fsstat_output, encoding="utf-8", errors="surrogateescape")
+                partition["filesystem"] = filesystem_type(fsstat_output)
+                if direct:
+                    confirm_tsk_type(partition["probed_filesystem"], partition["filesystem"])
+                self._save_partitions()
+                if mode == "tsk":
+                    fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", *offset, str(self.device)])
+                    (self.raw_dir / f"fls_{slot}.txt").write_text(fls_output, encoding="utf-8", errors="surrogateescape")
+                    files, directories = parse_fls(fls_output, slot)
+                    files, special = _split_objects(files, slot)
+                    partition["inventory_method"] = "tsk_fls"
+                    containers = empty_catalog("unavailable_in_tsk_mode")
+                    mount_info: dict[str, Any] = {}
+                elif mode == "fast":
+                    extra: dict[str, Any] = {}
+                    if direct:
+                        partition_device = self.device
+                        if binding is not None:
+                            binding.verify(f"vor_einbinden:{slot}")
+                            extra["expected_source"] = binding.anchor_maj_min
+                    else:
+                        partition_device = partition_path_for_start(self.device, partition["start_sector"])
+                        if binding is not None:
+                            extra["expected_source"] = binding.verify_partition(partition_device, partition["start_sector"])
+                    if binding is not None:
+                        journal = _journal_options(str(partition.get("filesystem", "")))
+                        if journal:
+                            extra["extra_options"] = journal
+                            partition["journal_replay_disabled"] = journal
+                    remaining_limits = ContainerLimits(
+                        seconds=max(0.0, container_deadline - time.monotonic()),
+                        max_containers=max(0, limits.max_containers - indexed_containers),
+                        max_entries_per_container=limits.max_entries_per_container,
+                        max_total_entries=max(0, limits.max_total_entries - indexed_entries),
+                    )
+                    files, directories, mount_info, containers = _mount_inventory(
+                        partition_device, slot, remaining_limits, self.case_period, **extra,
+                    )
+                    special = mount_info.pop("filesystem_objects", [])
+                    write_json(self.raw_dir / f"fast_mount_{slot}.json", mount_info)
+                    if binding is not None:
+                        binding.verify(f"nach_inventar:{slot}")
+                        _check_host_mounts(binding, f"nach_inventar:{slot}")
+                    partition["partition_device"] = str(partition_device)
+                    partition["inventory_method"] = "kernel_readonly_mount"
+                else:
+                    raise ValueError(f"unsupported scan mode: {mode}")
+                _push(work, slot, files, directories, special)
+                indexed_containers += int(containers.get("containers_indexed", 0))
+                indexed_entries += int(containers.get("entries_indexed", 0))
+                partition["scan_status"] = "ok"
+                if mode == "fast":
+                    _mount_quality(partition, mount_info)
+                    if mount_info.get("stop_reason"):
+                        partition.update(scan_status="partial", error="Inventarisierung vorzeitig beendet.")
+                        work.checkpoint() if not work.stopped else None
+                        self._save_partitions()
+                        break
+                    if partition["scan_status"] != "ok":
+                        self.logger.warning("partition %s incomplete: %d read errors", slot,
+                                            mount_info.get("read_error_count", len(mount_info.get("read_errors", []))))
+                self._walked(slot, containers)
+                self._save_partitions()
+                if mode == "fast" and (mount_info.get("cleanup_failed") or mount_info.get("interrupted")):
+                    self.logger.error("safe cleanup failed for partition %s; no further media reads: %s", slot,
+                                      mount_info.get("cleanup_error", "cleanup failed"))
+                    break
+            except (IdentityMismatchError, ForeignMountError):
+                raise
+            except subprocess.TimeoutExpired as exc:
+                work.drop_pending()
+                partition.update(scan_status="partial" if work.count_for(slot) else "failed",
+                                 error=str(exc), interrupted=True)
+                self.logger.exception("partition command timed out; no further media reads")
+                self._save_partitions()
+                break
+            except (OSError, ValueError, SafetyError, subprocess.SubprocessError) as exc:
+                work.drop_pending()
+                captured = work.count_for(slot)
+                partition["scan_status"] = "partial" if captured else "unsupported_or_error"
+                if captured:
+                    partition["interrupted"] = True
+                partition["error"] = str(exc)
+                self.logger.warning("partition %s skipped: %s", slot, exc)
+                self._save_partitions()
+        return layout
+
+
 def scan(
     device: Path,
     profile_path: Path,
@@ -191,7 +372,11 @@ def scan(
     crypto_rules: dict[str, Any] | None = None,
     case_period: dict[str, Any] | None = None,
     expected_identity: dict[str, Any] | None = None,
+    registration: dict[str, Any] | None = None,
+    keep_work: bool = False,
 ) -> Path:
+    """Run one sighting. ``registration`` and ``keep_work`` serve the web service:
+    they let it register (and if necessary reconstruct) the sighting itself."""
     case_period = period_snapshot(
         (case_period or {}).get("date_from"), (case_period or {}).get("date_to"),
         {key: (case_period or {}).get(key) for key in ("timezone", "timezone_source", "timezone_reproducible")
@@ -207,12 +392,15 @@ def scan(
     result_dir = results_root / f"{timestamp}_{safe_evidence}"
     raw_dir = result_dir / "raw"
     raw_dir.mkdir(parents=True, exist_ok=False)
+    lock = ScanLock(result_dir)
+    lock.acquire()
 
     scan_logger = logging.Logger(f"forensic-triage.scan.{timestamp}.{safe_evidence}", logging.INFO)
     handler = logging.FileHandler(result_dir / "scan.log", encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     scan_logger.addHandler(handler)
     binding = None
+    work: WorkInventory | None = None
     confirmed_identity = None
     strength = None
     try:
@@ -240,231 +428,93 @@ def scan(
             device_info["confirmed_identity"] = confirmed_identity
             device_info["identity_strength"] = strength
         write_json(result_dir / "device.json", device_info)
-        filesystem_objects: list[dict[str, Any]] = []
 
-        if device_info.get("type") == "rom":
-            all_files, all_directories, partitions, container_catalog = _inventory_optical_medium(
-                device, mode, raw_dir, case_period, binding)
-        else:
-            if binding is not None:
-                binding.verify("vor_partitionsanalyse")
-            mmls_output = _command(["mmls", str(device)])
-            if binding is not None:
-                binding.verify("nach_partitionsanalyse")
-            (raw_dir / "mmls.txt").write_text(mmls_output, encoding="utf-8", errors="surrogateescape")
-            partitions = parse_mmls(mmls_output)
-
-            all_files = []
-            all_directories = []
-            container_catalogs: list[dict[str, Any]] = []
-            configured_container_limits = ContainerLimits.from_environment()
-            container_deadline = time.monotonic() + configured_container_limits.seconds
-            indexed_containers = 0
-            indexed_entries = 0
-            for partition in partitions:
-                if not partition["allocated"]:
-                    continue
-                slot = partition["slot"]
-                offset = str(partition["start_sector"])
-                try:
-                    fsstat_output = _command(["fsstat", "-o", offset, str(device)])
-                    (raw_dir / f"fsstat_{slot}.txt").write_text(fsstat_output, encoding="utf-8", errors="surrogateescape")
-                    partition["filesystem"] = filesystem_type(fsstat_output)
-                    if mode == "tsk":
-                        fls_output = _command(["fls", "-r", "-p", "-u", "-m", "/", "-o", offset, str(device)])
-                        (raw_dir / f"fls_{slot}.txt").write_text(fls_output, encoding="utf-8", errors="surrogateescape")
-                        files, directories = parse_fls(fls_output, slot)
-                        files, special = _split_objects(files, slot)
-                        filesystem_objects.extend(special)
-                        partition["inventory_method"] = "tsk_fls"
-                        containers = empty_catalog("unavailable_in_tsk_mode")
-                    elif mode == "fast":
-                        partition_device = partition_path_for_start(device, partition["start_sector"])
-                        extra: dict[str, Any] = {}
-                        if binding is not None:
-                            extra["expected_source"] = binding.verify_partition(partition_device, partition["start_sector"])
-                            journal = _journal_options(str(partition.get("filesystem", "")))
-                            if journal:
-                                extra["extra_options"] = journal
-                                partition["journal_replay_disabled"] = journal
-                        remaining_limits = ContainerLimits(
-                            seconds=max(0.0, container_deadline - time.monotonic()),
-                            max_containers=max(0, configured_container_limits.max_containers - indexed_containers),
-                            max_entries_per_container=configured_container_limits.max_entries_per_container,
-                            max_total_entries=max(0, configured_container_limits.max_total_entries - indexed_entries),
-                        )
-                        files, directories, mount_info, containers = _mount_inventory(
-                            partition_device, slot, remaining_limits, case_period, **extra,
-                        )
-                        filesystem_objects.extend(mount_info.pop("filesystem_objects", []))
-                        write_json(raw_dir / f"fast_mount_{slot}.json", mount_info)
-                        if binding is not None:
-                            binding.verify(f"nach_inventar:{slot}")
-                            _check_host_mounts(binding, f"nach_inventar:{slot}")
-                        partition["partition_device"] = str(partition_device)
-                        partition["inventory_method"] = "kernel_readonly_mount"
-                    else:
-                        raise ValueError(f"unsupported scan mode: {mode}")
-                    all_files.extend(files)
-                    if mode == "tsk" and case_period:
-                        for file_record in files:
-                            file_record.update(evaluate_file_period(file_record, case_period))
-                    all_directories.extend(directories)
-                    container_catalogs.append(containers)
-                    indexed_containers += int(containers.get("containers_indexed", 0))
-                    indexed_entries += int(containers.get("entries_indexed", 0))
-                    partition["scan_status"] = "ok"
-                    if mode == "fast":
-                        _mount_quality(partition, mount_info)
-                        if partition["scan_status"] != "ok":
-                            scan_logger.warning("partition %s incomplete: %d read errors", slot,
-                                                mount_info.get("read_error_count", len(mount_info.get("read_errors", []))))
-                        if mount_info.get("cleanup_failed") or mount_info.get("interrupted"):
-                            scan_logger.error("safe cleanup failed for partition %s; no further media reads: %s", slot, mount_info.get("cleanup_error", "cleanup failed"))
-                            break
-                except (IdentityMismatchError, ForeignMountError):
-                    raise
-                except subprocess.TimeoutExpired as exc:
-                    partition.update(scan_status="failed", error=str(exc), interrupted=True)
-                    scan_logger.exception("partition command timed out; no further media reads")
-                    break
-                except (OSError, ValueError, SafetyError, subprocess.SubprocessError) as exc:
-                    partition["scan_status"] = "unsupported_or_error"
-                    partition["error"] = str(exc)
-                    scan_logger.warning("partition %s skipped: %s", slot, exc)
-            container_catalog = merge_catalogs(container_catalogs)
-        for partition in partitions:
-            filesystem_objects.extend(partition.pop("filesystem_objects", []) or [])
-
-        apply_catalog(all_files, container_catalog, catalog)
-        rule_snapshot = crypto_rules or bundled_rules()
-        crypto_files = find_file_hints([*all_files, *virtual_files(container_catalog)], rule_snapshot)
-        backup_hints = find_backup_hints(
-            [*all_files, *virtual_files(container_catalog)],
-            all_directories,
-            rule_snapshot,
-        )
-        write_json(result_dir / "crypto-rules.json", rule_snapshot)
-        write_json(result_dir / "crypto-hints.json", {
-            "rules": {"version": rule_snapshot["version"], "sha256": rule_snapshot["sha256"]},
-            "app_hints": [], "file_hints": crypto_files,
-        })
-        write_json(result_dir / "backup-hints.json", {
-            "rules": {"version": rule_snapshot["version"], "sha256": rule_snapshot["sha256"]},
-            "backup_hints": backup_hints,
-            "summary": summarize_backup_hints(backup_hints),
-        })
         # Web requests already froze keywords and profile provenance before I/O.
         profile = (load_profile(profile_path) if keywords is None or not profile_sources
                    else {**profile_sources[0], "keywords": keywords})
         selected_keywords = profile["keywords"] if keywords is None else keywords
-        undecodable = undecodable_names([*all_files, *all_directories, *filesystem_objects])
-        searchable = sanitize([*all_files, *virtual_files(container_catalog)])
-        hits = build_hits(searchable, selected_keywords)
-        # Symlinks and special objects are not files, but their names are evidence too.
-        object_hits = build_hits(sanitize(filesystem_objects), selected_keywords)
-        hits["filesystem_objects"] = object_hits
         sources = profile_sources or [{
             "id": str(profile.get("id", profile_path.stem)),
             "name": str(profile.get("name", profile_path.stem.upper())),
             "version": profile["version"], "sha256": profile["sha256"],
         }]
-        combined_hash = hashlib.sha256(
-            json.dumps(sources, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ).hexdigest()
-        hits["profile"] = {
-            "version": sources[0]["version"] if len(sources) == 1 else "combined",
-            "sha256": sources[0]["sha256"] if len(sources) == 1 else combined_hash,
-            "sources": sources,
-            "selected_keywords": selected_keywords,
-        }
-        summary = summarize(all_files, all_directories)
-        summary.update(scan_quality_version=1, scan_inventory_present=True,
-                       scan_cleanup_failed=any(p.get("cleanup_failed") for p in partitions),
-                       scan_interrupted=any(p.get("interrupted") for p in partitions))
-        summary["archive_search"] = archive_search_summary(container_catalog)
-        apply_scan_quality(summary, partitions)
-        period_files = [item for item in all_files if item.get("in_period") is True]
-        if case_period:
-            coverage = timestamp_coverage(all_files, case_period)
-            latest = sorted((item for item in period_files if item.get("latest_period_timestamp") is not None),
-                            key=lambda item: (-float(item["latest_period_timestamp"]), str(item.get("path", ""))))[:10]
-            summary.update({"case_period": case_period, "period_evaluation": "configured",
-                            "period_file_count": len(period_files), "categories_in_period": summarize(period_files, []).get("categories_by_count", {}),
-                            "timestamp_coverage": coverage,
-                            "latest_period_files": [{key: item.get(key) for key in ("path", "category", "latest_period_timestamp", "latest_period_timestamp_type", "period_matches")} for item in latest]})
-        else:
-            summary.update({"case_period": None, "period_evaluation": "not_configured", "period_file_count": None,
-                            "categories_in_period": {}, "timestamp_coverage": {}, "latest_period_files": []})
-        summary["archive_encryption"] = archive_encryption_summary(all_files, container_catalog)
-        summary.update(
-            {
-                "evidence": evidence,
-                "scan_started_utc": timestamp,
-                "duration_seconds": round(time.monotonic() - started, 3),
-                "scan_mode": mode,
-                "filetype_catalog": {"version": catalog["version"], "sha256": catalog["sha256"]},
-                "crypto_rules": {"version": rule_snapshot["version"], "sha256": rule_snapshot["sha256"]},
-                "crypto_file_hints": len(crypto_files),
-                "backup_hints": summarize_backup_hints(backup_hints),
-                "keyword_matches": hits["total_matches"],
-                "container_index": {
-                    "status": container_catalog.get("status", "ok"),
-                    "containers_seen": container_catalog.get("containers_seen", 0),
-                    "containers_indexed": container_catalog.get("containers_indexed", 0),
-                    "entries_indexed": container_catalog.get("entries_indexed", 0),
-                    "duration_seconds": container_catalog.get("duration_seconds", 0),
-                    "truncated": container_catalog.get("truncated", False),
-                },
-            }
-        )
-
-        object_counts: dict[str, int] = {}
-        for item in filesystem_objects:
-            object_counts[str(item.get("object_type"))] = object_counts.get(str(item.get("object_type")), 0) + 1
-        summary.update({
-            "scanner_security_version": SCANNER_SECURITY_VERSION,
-            "evidence_access_version": ACCESS_LAYER_VERSION,
-            "inventory_object_policy": "regular_files_only",
-            "filesystem_object_counts": object_counts,
-            "symlink_count": object_counts.get("symlink", 0),
-            "special_object_count": sum(object_counts.values()) - object_counts.get("symlink", 0),
+        rule_snapshot = crypto_rules or bundled_rules()
+        write_json(result_dir / "crypto-rules.json", rule_snapshot)
+        optical = device_info.get("type") == "rom"
+        work = WorkInventory.create(result_dir, {
+            "evidence": evidence, "mode": mode, "scan_started_utc": timestamp, "optical": optical,
+            "keywords": list(selected_keywords), "profile_sources": sources, "filetype_catalog": catalog,
+            "crypto_rules": rule_snapshot, "case_period": case_period, "registration": registration,
             "identity_strength": (strength or {}).get("level") if expected_identity is not None else "not_checked",
-            "object_name_matches": object_hits["total_matches"],
-            "object_name_hits": [{"keyword": keyword, "path": path}
-                                 for keyword, found in object_hits["by_keyword"].items() for path in found["paths"]][:50],
-            "undecodable_name_count": len(undecodable),
+            "identity": None if confirmed_identity is None else
+                        {"expected": expected_identity, "confirmed": confirmed_identity, "strength": strength},
         })
-        summary["scan_object_notice"] = (
-            f"{summary['symlink_count']} Symlinks und {summary['special_object_count']} Sonderobjekte erfasst (nicht verfolgt, "
-            f"nicht als Dateien gezählt); {object_hits['total_matches']} Stichworttreffer in deren Namen."
-            if filesystem_objects else "")
-        if undecodable:
-            write_json(result_dir / "undecodable-names.json", undecodable)
         if binding is not None:
-            binding.verify("abschluss", full=True)
-            _check_host_mounts(binding, "abschluss")
-            write_json(result_dir / "identity.json", _identity_record(
-                "confirmed", expected=expected_identity, confirmed=confirmed_identity, strength=strength, binding=binding))
-        write_json(result_dir / "filesystem-objects.json", {
-            "version": 1, "policy": "Symlinks und Sonderobjekte werden dokumentiert, nie verfolgt oder geöffnet.",
-            "counts": object_counts, "objects": filesystem_objects,
-        })
-        write_json(result_dir / "partitions.json", partitions)
-        write_files_csv(result_dir / "files.csv", all_files)
-        write_json(result_dir / "container-index.json", container_catalog)
-        write_json(result_dir / "hits.json", hits)
-        write_json(result_dir / "summary.json", summary)
+            def guard(slot: str) -> None:
+                binding.verify(f"checkpoint:{slot}")
+                _check_host_mounts(binding, f"checkpoint:{slot}")
+            work.guard = guard
+
+        media = _Media(device, mode, raw_dir, case_period, binding, work, scan_logger)
+        interruption: dict[str, Any] | None = None
+        layout = "whole_medium" if optical else "partition_table"
+        token = RECORD_SINK.set(work)
+        try:
+            if optical:
+                media.optical()
+            else:
+                layout = media.block()
+        except DeviceRemovedError as exc:
+            if not sum(work.counts.values()):
+                raise
+            scan_logger.error("medium removed during inventory: %s", exc)
+            interruption = {"reason": "device_removed", "recovered": False}
+        except InventoryStopped as exc:
+            scan_logger.error("inventory stopped: %s", exc)
+            interruption = {"reason": "storage_full", "recovered": False}
+        finally:
+            RECORD_SINK.reset(token)
+        if work.stopped is not None and interruption is None:
+            interruption = {"reason": "storage_full", "recovered": False}
+        work.guard = None
+
+        if binding is not None and interruption is None:
+            try:
+                binding.verify("abschluss", full=True)
+                _check_host_mounts(binding, "abschluss")
+            except DeviceRemovedError as exc:
+                scan_logger.error("medium removed before the final check: %s", exc)
+                interruption = {"reason": "device_removed", "recovered": False}
+        if binding is not None:
+            record = _identity_record("confirmed" if interruption is None else "confirmed_checkpoint",
+                                      expected=expected_identity, confirmed=confirmed_identity,
+                                      strength=strength, binding=binding)
+            write_json(result_dir / "identity.json", record)
+        work.set_meta("media_layout", layout)
+        work.set_meta("media_seconds", round(time.monotonic() - started, 3))
+        summary = finalize(work, interruption=interruption)
+        summary["media_layout"] = layout
         if expected_path is not None:
+            hits = json.loads((result_dir / "hits.json").read_text(encoding="utf-8"))
             validation = compare_expected(summary, hits, expected_path)
             write_json(result_dir / "validation.json", validation)
             if not validation["passed"]:
+                publish(result_dir, summary)
                 scan_logger.error("fixture validation failed: %s", validation["mismatches"])
                 raise ValueError(f"fixture validation failed; see {result_dir / 'validation.json'}")
-        scan_logger.info("scan %s files=%d directories=%d", summary["scan_status"], len(all_files), len(all_directories))
+        publish(result_dir, summary)
+        scan_logger.info("scan %s files=%d directories=%d", summary["scan_status"], summary["file_count"],
+                         summary["directory_count"])
+        if keep_work:
+            work.close()
+        else:
+            work.discard()
         return result_dir
     except (IdentityMismatchError, IdentityInsufficientError, ForeignMountError) as exc:
         exc.result_dir = str(result_dir)  # technical evidence stays, but is never registered as a scan
+        if work is not None:
+            work.set_meta("refused", True)
+            work.discard()
         if not (result_dir / "identity.json").exists() or isinstance(exc, ForeignMountError):
             write_json(result_dir / "identity.json", _identity_record(
                 "mismatch" if isinstance(exc, IdentityMismatchError) else "foreign_mount",
@@ -472,7 +522,10 @@ def scan(
         scan_logger.error("identity binding lost; scan results discarded: %s", exc)
         raise
     finally:
+        if work is not None:
+            work.close()
         if binding is not None:
             binding.close()
         scan_logger.removeHandler(handler)
         handler.close()
+        lock.release()

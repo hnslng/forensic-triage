@@ -475,9 +475,52 @@ def classify_file(path: str, extension: str, rules: dict[str, Any]) -> list[dict
     return matches
 
 
+class FileRuleMatcher:
+    """File rules prepared once; matching semantics are those of :func:`classify_file`."""
+
+    def __init__(self, rules: dict[str, Any]) -> None:
+        def pattern(value: str) -> tuple[str, re.Pattern[str]]:
+            term = _fold(value).replace("_", " ").replace("-", " ")
+            return value, re.compile(r"(?<!\w)" + re.escape(term).replace(r"\ ", r"\s+") + r"(?!\w)")
+
+        self._rules = [
+            (rule, set(rule["extensions"]), {_fold(value) for value in rule["filename_equals"]},
+             [pattern(value) for value in rule["terms"]], [pattern(value) for value in rule["context_terms"]])
+            for rule in rules.get("file_rules", []) if rule["enabled"]
+        ]
+
+    def match(self, path: str, extension: str) -> list[dict[str, str]]:
+        if not self._rules:
+            return []
+        name = path.rsplit("/", 1)[-1]
+        folded_name = _fold(name)
+        folded_path = _fold(path).replace("_", " ").replace("-", " ")
+        folded_extension = extension.casefold()
+        matches = []
+        for rule, extensions, names, terms, context_terms in self._rules:
+            if extensions and folded_extension not in extensions:
+                continue
+            exact = folded_name in names
+            term = next((value for value, expression in terms if expression.search(folded_path)), "")
+            if not exact and not term:
+                continue
+            context = next((value for value, expression in context_terms if expression.search(folded_path)), "")
+            if context_terms and not context:
+                continue
+            reason = f"Dateiname: {name}" if exact else f"Begriff: {term}"
+            if context:
+                reason += f" · Kontext: {context}"
+            if extensions:
+                reason += f" · Endung: .{extension}"
+            matches.append({key: str(rule[key]) for key in ("id", "name", "category", "relevance", "status")}
+                           | {"reason": reason})
+        return matches
+
+
 def find_file_hints(files: list[dict[str, Any]], rules: dict[str, Any]) -> list[dict[str, Any]]:
+    matcher = FileRuleMatcher(rules)
     return [
         {"path": str(item["path"]), "source": str(item.get("source", "medium")), "matches": matches}
         for item in files
-        if (matches := classify_file(str(item["path"]), str(item.get("extension", "")), rules))
+        if (matches := matcher.match(str(item["path"]), str(item.get("extension", ""))))
     ]
