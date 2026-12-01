@@ -492,7 +492,8 @@ def index_containers(
                     else:
                         records[index].update({key: value for key, value in outcome.items() if key != "index"})
             total = sum(len(records[index].get("entries", [])) for index, _fd, _fmt in python_items)
-            stop = any(records[index].get("truncated") for index, _fd, _fmt in python_items)
+            # Only the shared budget stops further archives (Alpha 90); a per-archive limit stays local.
+            stop = total >= selected_limits.max_total_entries
             seven_items = [(index, handle.fd, fmt) for index, handle, fmt in opened if fmt not in {"zip", "iso"}]
             seven_isolation: dict[str, Any] = {"started": False}
             if seven_items and not _seven_zip_in_process() and not stop:
@@ -524,7 +525,7 @@ def index_containers(
                                "error": f"{type(exc).__name__}: {exc}"[:300]}
                 records[index].update(indexed)
                 total += len(indexed.get("entries", []))
-                stop = bool(indexed.get("truncated"))
+                stop = total >= selected_limits.max_total_entries
         finally:
             for _index, handle, _fmt in opened:
                 handle.close()

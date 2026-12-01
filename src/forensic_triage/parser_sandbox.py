@@ -245,6 +245,8 @@ def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
                    "PYTHONNOUSERSITE": "1",
                    "PYTHONPATH": ":".join(str(path) for path in locations["python_path"])}
     parser_command = list(command or [str(locations["interpreter"]), "-m", "forensic_triage.container_parser"])
+    if current == "systemd" and os.path.isabs(parser_command[0]):
+        parser_command[0] = str(Path(parser_command[0]).resolve())  # see code_locations()
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     unit = f"triagebox-parser-{kind}-{os.getpid()}-{next(_counter)}"
     try:

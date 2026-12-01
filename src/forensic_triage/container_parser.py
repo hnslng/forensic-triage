@@ -120,7 +120,8 @@ def run(request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> None
             continue
         indexed = index_opened_python_container(int(item["fd"]), str(item["format"]), limits, deadline, total)
         total += len(indexed.get("entries", []))
-        truncated = bool(indexed.get("truncated")) and indexed.get("status") == "limit_reached"
+        # Alpha 90: an archive that only hit its own entry limit no longer stops the others;
+        # only the shared budget (total entries, deadline) ends the run.
         emit({"index": item["index"], **indexed})
 
 
@@ -192,7 +193,8 @@ def run_seven_zip(request: dict[str, Any], emit: Callable[[dict[str, Any]], None
             indexed = interpret_7zip_output(int(returncode or 0), output.decode("utf-8", errors="replace"),
                                             limits, total)
         total += len(indexed.get("entries", []))
-        truncated = bool(indexed.get("truncated")) and indexed.get("status") == "limit_reached"
+        # Alpha 90: an archive that only hit its own entry limit no longer stops the others;
+        # only the shared budget (total entries, deadline) ends the run.
         emit({"index": item["index"], **indexed})
 
 
