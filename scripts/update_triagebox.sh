@@ -134,8 +134,14 @@ if [[ "$ACTION" == "offline" ]]; then
     exit 1
   fi
   candidate="$RELEASES_ROOT/$target"
-  failure_message="OFFLINE-RELEASE IST NICHT DIREKT INSTALLIERBAR (ZWISCHENUPDATE ODER NEUERER UPDATER ERFORDERLICH)"
-  if ! "${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null; then
+  verify_result=0
+  "${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null \
+    || verify_result=$?
+  if (( verify_result == 4 )); then
+    failure_message="OFFLINE-RELEASE IST NICHT DIREKT INSTALLIERBAR (ZWISCHENUPDATE ODER NEUERER UPDATER ERFORDERLICH)"
+    exit 1
+  elif (( verify_result != 0 )); then
+    failure_message="SIGNATUR ODER INHALT DES OFFLINE-RELEASES IST UNGÜLTIG"
     exit 1
   fi
   write_status "installing" "OFFLINE-RELEASE WIRD GETRENNT VORBEREITET" "$target" "$current_version"
