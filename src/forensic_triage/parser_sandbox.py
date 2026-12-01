@@ -377,6 +377,16 @@ def bounded_run(command: list[str], pass_fds: tuple[int, ...], timeout: float, o
     return (None if problem else process.returncode), b"".join(chunks), problem
 
 
+def expected_root_entries() -> set[str]:
+    """Top-level names a parser may see: API filesystems, /usr links and the bound code paths."""
+    locations = code_locations()
+    allowed = {"bin", "dev", "etc", "lib", "lib64", "proc", "root", "run", "sys", "tmp", "usr", "var"}
+    for path in (locations["base_prefix"], locations["interpreter"].parent, *locations["python_path"]):
+        if len(path.parts) > 1:
+            allowed.add(path.parts[1])
+    return allowed
+
+
 def selftest() -> int:
     """Start both sandbox kinds and check identity and isolation; used by CI under the web service sandbox."""
     code = ("import json, socket; from forensic_triage.parser_sandbox import describe_process as d; "
@@ -401,7 +411,7 @@ def selftest() -> int:
                           "root": process.get("visible_root"), "network": found.get("net")}, ensure_ascii=False))
         if process.get("uid") == 0 or process.get("NoNewPrivs") != "1" or process.get("Seccomp") != "2" \
                 or int(process.get("CapEff", "0"), 16) & ~(1 << 2) or found.get("net") == "allowed" \
-                or {"home", "opt", "srv", "mnt", "media"} & set(process.get("visible_root", [])):
+                or set(process.get("visible_root", [])) - expected_root_entries():
             failures.append(f"{kind}: Isolation unvollständig")
     print("parser sandbox selftest:", "ok" if not failures else "FAIL " + "; ".join(failures))
     return 0 if not failures else 1

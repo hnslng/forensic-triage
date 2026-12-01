@@ -139,7 +139,9 @@ def test_real_sandbox_identity(kind):
     assert effective in (0, 1 << 2), process["CapEff"]  # nothing or CAP_DAC_READ_SEARCH only
     assert int(process["CapBnd"], 16) & ~(1 << 2) == 0
     assert process["network_interfaces"] in ([], ["lo"])
-    assert not {"home", "opt", "srv", "mnt", "media", "boot"} & set(process["visible_root"])
+    # Only API filesystems, /usr and the read-only bound code paths are visible (code may live in /opt).
+    assert set(process["visible_root"]) <= ps.expected_root_entries(), process["visible_root"]
+    assert not {"home", "srv", "mnt", "media", "boot"} & set(process["visible_root"]) - ps.expected_root_entries()
 
 
 @root_sandbox
