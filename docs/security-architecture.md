@@ -1,5 +1,40 @@
 # Sicherheitsarchitektur ab Alpha 87
 
+## Ergänzung Alpha 90: Parser-Sandbox und Updater-Vertrauenskette
+
+### Archivparser
+
+Ein als root laufender Scan-Worker startet Archivparser nur noch als **transiente systemd-Unit** (`parser_sandbox.py`, Isolationsversion 3). Die Archive öffnet weiterhin der Scan-Worker über `EvidenceRoot` (Zugriffsschicht unverändert: keine Symlinks, nur reguläre Dateien auf dem verifizierten Mount). Die Deskriptoren gehen per `SCM_RIGHTS` über einen Unix-Socket an den Parser; der Parser erhält keinen Pfad.
+
+| Eigenschaft | ZIP/ISO (Python) | 7z/RAR (7-Zip) | Nachweis (DEV-VM, Debian 13, Kernel 6.12, systemd 257) |
+|---|---|---|---|
+| Benutzer | neue dynamische UID je Lauf (`DynamicUser`), keine Zusatzgruppen | ebenso | `uid` 61000–65000 in `/proc/self/status`, Gruppen = eigene GID |
+| Capabilities | keine; nur wenn der Code root-only liegt (Offline-Release 0700, CI-Kopie): `CAP_DAC_READ_SEARCH` | **nur** `CAP_DAC_READ_SEARCH` (Bounding- und Ambient-Set) | `CapEff`/`CapBnd` = `0` bzw. `0x4` |
+| Rechteausweitung | `NoNewPrivileges`, `RestrictSUIDSGID`, `setuid(0)` → EPERM, `sudo` scheitert | ebenso | Ausbruchtest |
+| Dateisystem | leere `RootDirectory=/run/forensic-triage-parser-root`; nur `/usr`, `/bin`, `/lib`, `/lib64` und der Release-Code schreibgeschützt; private `/tmp`, `/dev`, `/proc` (nur eigener Prozess) | ebenso | `/etc/shadow`, `/etc/forensic-triage`, Fallverzeichnisse, SSH-Schlüssel, andere Mounts, Datenträgerabbilder: nicht vorhanden |
+| Schreiben | `LimitFSIZE=0`, `/usr` schreibgeschützt; Dateien können höchstens leer in der privaten `/tmp` angelegt werden | ebenso | Ausbruchtest |
+| Netz | `PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`, kein `/run` (kein resolved/D-Bus) | ebenso | IPv4, IPv6, localhost:80/8787, DNS, `/run/systemd/private`, D-Bus: blockiert |
+| Syscalls | `@system-service` minus `@mount @privileged @debug @module @raw-io @reboot @swap`, **`open_by_handle_at` und `name_to_handle_at` verboten** | ebenso | `name_to_handle_at` → EPERM |
+| Ressourcen | `MemoryMax` (Parserlimit + 64 MB), `MemorySwapMax=0`, `TasksMax=8`, `LimitCPU`, `RuntimeMaxSec`, `LimitNOFILE`; im Prozess zusätzlich `RLIMIT_AS` | `TasksMax=32`; je Archiv eigener 7-Zip-Kindprozess mit `RLIMIT_AS`, Zeit- und Ausgabelimit (16 MB) | 900-MB-Allokation → OOM-Kill nur dieser Unit; 50 Forks → EAGAIN |
+
+**Warum `CAP_DAC_READ_SEARCH` für 7-Zip (gemessen):** 7-Zip öffnet `/proc/self/fd/N` neu; dabei prüft der Kernel die Dateirechte. Ohne die Capability scheitern ext4-Dateien `0600` fremder Eigentümer und – wegen `UMask=0027` des Dienstes – auch FAT32/exFAT-Mounts (`0750`). `7z l -si` (Lesen von stdin) wird für Listings nicht unterstützt. In der Sandbox reicht die Capability nur bis zu den sichtbaren Pfaden (`/usr`, Release-Code) und den übergebenen Deskriptoren; der Zugriff über Dateihandles ist per seccomp gesperrt.
+
+**Gemessen ungeeignet:** `TemporaryFileSystem=/` wird für transiente Units angenommen, aber **nicht** angewendet (der Parser sah das ganze Host-Dateisystem). `RestrictAddressFamilies=none` lässt sich über D-Bus nicht setzen. Ohne leere Root-Sicht war Namensauflösung über systemd-resolved (AF_UNIX) möglich.
+
+**Kein Root-Rückfall:** Ist systemd nicht verfügbar oder startet die Sandbox nicht, werden die betroffenen Archive als `parser_unavailable` gekennzeichnet und die Sichtung als unvollständig; sie werden nicht als root geparst.
+
+**Fehlergrenzen:** Jede Sandbox-Unit behandelt die Archive eines Typs einer Partition; stirbt sie, wird sie für die übrigen Archive neu gestartet (Alpha 88). 7-Zip läuft je Archiv in einem eigenen Kindprozess. Neu in Alpha 90: Ein Archiv, das nur **sein eigenes** Eintragslimit (2.000) erreicht, stoppt die folgenden Archive nicht mehr; nur das gemeinsame Budget (10.000 Einträge, Zeitlimit) beendet den Lauf. Vorher konnte ein einzelnes Archiv mit vielen Einträgen alle weiteren ungeprüft lassen.
+
+**Weiterhin keine vollständige Sandbox im Sinne einer formalen Prüfung:** Der Parser kann die sichtbaren Systembibliotheken unter `/usr` lesen; seccomp erlaubt die Gruppe `@system-service`; Kernel-Angriffsfläche (Dateisystemtreiber beim Einhängen, TSK als root im Scan-Worker) bleibt unberührt. Auf ARM (Pi, systemd 252) ist die Sandbox **nicht geprüft**.
+
+### Updater
+
+Siehe [Systemmigrationen](system-migrations.md): signierte Release-Bäume auch online, deklarative Migrationen ohne Shell, Historie mit Unterbrechungserkennung, Healthcheck, kein Rückfall auf eine Version, die die Systemgeneration nicht unterstützt.
+
+### Weiterhin root (Alpha 91)
+
+Webdienst, Scan-Worker, Mount/Unmount, `blockdev --setro`, `blkid -p`, TSK (`mmls`, `fls`, `fsstat`), Auswurf, Power, Updater, Telefonwerkzeuge.
+
 ## Ergänzung Alpha 89: Aktionskoordination und Grenzen
 
 Prüfung und Reservierung konfliktbehafteter Aktionen geschehen unter **einer** Sperre im Webdienst. Jede Reservierung hält zusätzlich Dateisperren (`flock`) unter `/run/forensic-triage-locks/`:
@@ -17,7 +52,7 @@ Der Scanprozess **erbt** seine Dateisperren: Sie bleiben bestehen, solange er le
 
 Außerdem: Die Geräteauswahl vergleicht die Kernel-Verbindungsinstanz mit dem Identitätssnapshot; fremde Cookies desselben Hosts stören die Anmeldung nicht; je Adresse läuft höchstens ein Entsperrversuch, höchstens zwei Ableitungen gleichzeitig; eine neue Passphrase beendet bestehende Sitzungen; stumme Verbindungen werden nach 60 Sekunden getrennt.
 
-**Unverändert offen:** HTTPS, Privilegientrennung, Parser-Sandbox (7-Zip als root), Manipulationsschutz von Audit und Manifesten, Automount-Verhinderung, FAT-Zeitzonen. Die Dateisperren schützen vor Fehlbedienung und Gleichzeitigkeit, nicht gegen Angreifer mit root-Rechten. Ein manuell als root gestartetes `systemctl reboot` umgeht sie.
+**Unverändert offen (Stand Alpha 89; Parser-Sandbox seit Alpha 90 umgesetzt):** HTTPS, Privilegientrennung, Parser-Sandbox (7-Zip als root), Manipulationsschutz von Audit und Manifesten, Automount-Verhinderung, FAT-Zeitzonen. Die Dateisperren schützen vor Fehlbedienung und Gleichzeitigkeit, nicht gegen Angreifer mit root-Rechten. Ein manuell als root gestartetes `systemctl reboot` umgeht sie.
 
 > **Korrekturen mit Alpha 88 (29.11.2026).** Mehrere Aussagen zu Alpha 87 trafen nicht zu: Der ZIP/ISO-Parser war nach Updates und im Dienstbetrieb funktionslos, die Leerlaufsperre griff bei offener Oberfläche nicht, und die Löschsperre war über abweichende Schreibweisen umgehbar. Der Text unten beschreibt den Stand Alpha 88. `norecovery` für XFS ist praktisch unerreichbar, weil The Sleuth Kit XFS nicht erkennt und die Partition vorher übersprungen wird.
 

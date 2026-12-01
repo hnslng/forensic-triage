@@ -24,6 +24,9 @@ CI_SNAPSHOT = os.environ.get("TBX_SNAPSHOT_CI", "s05-ci-ready")
 PREVIOUS = os.environ.get("TBX_SNAPSHOT_PREVIOUS", "s03-alpha86-baseline")      # previous release installed
 LATEST = os.environ.get("TBX_SNAPSHOT_LATEST", "s06-alpha88-baseline")          # last published release installed
 LATEST_VERSION = os.environ.get("TBX_LATEST_VERSION", "v0.2.0-alpha.88")
+# Alpha 90: further installed releases to update from (skipped releases), e.g.
+# TBX_EXTRA_BASELINES="s11-alpha85-baseline,s09-alpha89-baseline"
+EXTRA_BASELINES = [s for s in os.environ.get("TBX_EXTRA_BASELINES", "").split(",") if s.strip()]
 
 steps: list[dict] = []
 log_dir: Path
@@ -155,6 +158,9 @@ def main() -> int:
         else:
             for kind in ("Online", "Offline"):
                 update_path(kind, LATEST, "vom letzten Release", tag, published, commit)
+        for base in EXTRA_BASELINES:
+            for kind in ("Online", "Offline"):
+                update_path(kind, base.strip(), f"von {base.strip()}", tag, published, commit)
     finally:
         restore(CI_SNAPSHOT)
 
@@ -164,7 +170,7 @@ def main() -> int:
     data = {"kind": "Lokale Release-Abnahme (kein GitHub-Actions-Lauf)", "result": result, "commit": commit, "tag": tag,
             "published": published, "finished_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "seconds": round(time.monotonic() - started, 1), "runner_commit": git("rev-parse", "HEAD"),
-            "dirty_worktree": bool(git("status", "--porcelain")), "snapshots": [CI_SNAPSHOT, PREVIOUS, LATEST], "steps": steps,
+            "dirty_worktree": bool(git("status", "--porcelain")), "snapshots": [CI_SNAPSHOT, PREVIOUS, LATEST, *EXTRA_BASELINES], "steps": steps,
             "notes": ["Offline-Pakete werden mit einem nur in der VM erzeugten Test-Schlüssel signiert; die "
                       "Selbstprüfung des Bau-Werkzeugs gegen den Projektschlüssel wird dabei übersprungen.",
                       "amd64-VM; keine Raspberry-Pi-Prüfung."]}

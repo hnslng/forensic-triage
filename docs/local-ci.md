@@ -31,6 +31,13 @@ Ohne `--ref` prüfen `test-quick.sh` und `test-full.sh` eine Kopie des Arbeitsve
 
 Exit-Codes: `0` bestanden (auch mit ausschließlich bekannten oder als instabil ausgewiesenen WebKit-Fehlern), `1` fehlgeschlagen (mit `--strict` auch bei bekannten oder instabilen Fehlern), `2` Umgebung ungeeignet, `3` anderer Lauf aktiv.
 
+## Ergänzungen Alpha 90
+
+- Workflow-Schritt **„Archive parser sandbox starts from inside the real web service sandbox“** (Stufe `linux`): startet `python -m forensic_triage.parser_sandbox selftest` in einer transienten Unit mit den Härtungsoptionen der Web-Unit und prüft UID, Capabilities, seccomp, Netz und Dateisystemsicht beider Parserarten.
+- Root-Tests in `tests/test_alpha90_parser_isolation.py` laufen nur als root auf einem systemd-Host (DEV-VM, Testlauf des Updaters) gegen die echte Sandbox.
+- Harness-Suite `mtest` (nur DEV-VM): unveröffentlichtes Demo-Folgerelease `v0.2.0-alpha.900` mit einer echten, isolierten Systemmigration, signiert mit einem in der VM erzeugten Testschlüssel; Varianten für manipulierte, falsch signierte und fehlerhafte Migrationen.
+- `TBX_EXTRA_BASELINES` ergänzt die Release-Abnahme um weitere Ausgangsstände (z. B. Alpha 85 und Alpha 89).
+
 ## Zuordnung zum Workflow
 
 | Workflow-Schritt | Lokal |

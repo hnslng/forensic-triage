@@ -2,6 +2,21 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
+## [0.2.0-alpha.90] – unveröffentlicht (Release-Kandidat)
+
+Brückenrelease: Systemmigrationen über die normalen Online- und Offline-Updates und Archivparser ohne root-Rechte. Eine Neuinstallation ist nicht nötig. Einzelheiten: `docs/system-migrations.md`, `docs/security-architecture.md`.
+
+- **Archivparser ohne root:** ZIP, ISO, 7z und RAR werden in einer transienten systemd-Sandbox je Lauf verarbeitet: neue dynamische UID, leere Dateisystemsicht (nur `/usr` und Release-Code schreibgeschützt), kein Netz, seccomp (auch ohne Zugriff über Dateihandles), Speicher-, Prozess-, Zeit- und Ausgabegrenzen. 7-Zip erhält nur `CAP_DAC_READ_SEARCH`, weil es den übergebenen Deskriptor neu öffnet. Die Archive öffnet weiterhin `EvidenceRoot`; der Parser erhält Deskriptoren, keine Pfade.
+- **Kein Rückfall auf root:** Steht die Sandbox nicht zur Verfügung, werden Archive nicht geparst; die Sichtung ist dann ausdrücklich unvollständig.
+- **Behoben:** Ein Archiv, das nur sein eigenes Eintragslimit erreichte, ließ alle folgenden Archive ungeprüft. Jetzt beendet nur das gemeinsame Budget den Lauf.
+- **Updater-Generation 2:** Online-Updates installieren nur noch signierte Release-Bäume (`release/manifest.json` + Signatur, geprüft mit dem auf dem Gerät installierten Schlüssel, bevor etwas aus dem Kandidaten läuft). Nicht signierte Zusatzdateien, Symlinks und Abweichungen werden abgewiesen. Offline unverändert signiert; die Signatur wird vor Migrationen erneut geprüft.
+- **Systemmigrationen:** deklarativ, ohne Shell, mit fester Operationsliste (Systemgruppe, Systembenutzer ohne Login, Verzeichnis, Konfigurationsdatei, systemd-Unit), Vorprüfung aller Voraussetzungen vor der ersten Änderung, persistente Historie mit Unterbrechungserkennung, Zustände bis `recovery_required` (sperrt weitere Updates).
+- **Healthcheck:** Nach dem Wechsel muss die Anwendung lokal antworten; ein Rückfall auf die Vorversion erfolgt nur, wenn deren Systemstand kompatibel ist.
+- **Übersprungene Releases:** Alpha 85–89 aktualisieren direkt auf Alpha 90. Künftige Versionen, die Generation 2 voraussetzen, verweigern sich alten Updatern bereits im Kandidatenlauf (`migrate_settings.py`) und starten ohne ihre Migrationen nicht; der Updater ab Alpha 90 wählt online automatisch ein nötiges Zwischenupdate.
+- **Neue Werkzeuge:** `scripts/sign_release.py`; `python -m forensic_triage.system_migrations status|acknowledge-recovery`; `python -m forensic_triage.parser_sandbox selftest`.
+- **Lokale CI:** neue Prüfung „Archive parser sandbox starts from inside the real web service sandbox“; Harness prüft die Sandbox im Dienstkontext; Release-Abnahme mit zusätzlichen Ausgangsständen.
+- **Weiterhin offen:** Privilegientrennung des Webdienstes (Alpha 91), HTTPS, FAT-Zeitzonen, Stichwortsemantik, Audit-Manipulationsschutz, Pi- und Hardwareabnahme.
+
 ## [0.2.0-alpha.89] – 2026-12-01
 
 Robuste Inventarisierung und Betriebssicherheit. Einzelheiten: `docs/inventory-architecture.md`, Prüfnachweis `docs/validation-2026-11-30-alpha89.md`.

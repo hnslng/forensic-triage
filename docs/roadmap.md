@@ -1,10 +1,16 @@
 # Roadmap und nächste Schritte
 
-Dokumentationsstand: 1. Dezember 2026 · veröffentlicht: `v0.2.0-alpha.89`.
+Dokumentationsstand: 1. Dezember 2026 · veröffentlicht: `v0.2.0-alpha.89` · Release-Kandidat: `v0.2.0-alpha.90`.
+
+## Nach Alpha 90 (Release-Kandidat)
+
+1. **Alpha 91: Privilegientrennung** – unprivilegierter Webdienst, socket-aktivierter privilegierter Gerätehelfer mit fester Befehlsliste, Daten- und Konfigurationsverzeichnisse dem Web-Benutzer übertragen; ausgeliefert als erste Systemmigration über den Updater der Generation 2. Entwurf: Abschlussbericht Alpha 90.
+2. Pi-Abnahme der Parser-Sandbox (ARM64, systemd 252, Speicherbedarf zusätzlicher Prozesse).
+3. TSK (`mmls`, `fls`, `fsstat`) in dieselbe Sandbox; Automount-Verhinderung per udev-Regel als Migration.
 
 ## Nach Alpha 89
 
-1. **Alpha 90: Privilege Separation & Parser Isolation** – unprivilegierter Webdienst, enger privilegierter Gerätehelfer, isolierte Parser einschließlich 7-Zip mit eigenem Budget je Archiv, Automount-Verhinderung. Vorab: Machbarkeitsproben und Entscheidung zum Updateweg.
+1. **Alpha 90: Privilege Separation & Parser Isolation** – entschieden als Brückenrelease: Systemmigrationen und Parser-Sandbox in Alpha 90, Privilegientrennung in Alpha 91.
 2. Pi-Abnahme von Alpha 89 (Speicher, Laufzeit, Schreibvolumen auf der SD-Karte, Stromausfall, echte Sticks, `ntfs-3g`).
 3. Eigene Frist für den Abschluss nach beendeter Erfassung; Schreibvolumen verringern.
 4. HTTPS; Audit-Hashkette und signierte Manifeste.

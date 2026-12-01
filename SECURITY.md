@@ -4,6 +4,10 @@
 
 TRIAGE//BOX ist ein Alpha-Prototyp. Keine Version ist für den ungeprüften Einsatz mit echten Beweismitteln freigegeben. Hardware-Schreibblocker, verschlüsselte Fallablage, HTTPS, Wiederherstellung und die Raspberry-Pi-Hardware sind nicht formal validiert.
 
+## Stand Alpha 90
+
+Alpha 90 ist ein Brückenrelease. Archivparser (ZIP, ISO, 7z, RAR) laufen nicht mehr mit root-Rechten, sondern je Lauf in einer transienten systemd-Sandbox mit dynamischer UID, leerer Dateisystemsicht, ohne Netz, mit seccomp und Ressourcenlimits; 7-Zip erhält ausschließlich `CAP_DAC_READ_SEARCH`. Steht die Sandbox nicht zur Verfügung, werden Archive nicht geparst und die Sichtung ist unvollständig. Der Updater (Generation 2) installiert künftig nur noch signierte Releases, auch online, und führt deklarative Systemmigrationen aus. Einzelheiten: [Sicherheitsarchitektur](docs/security-architecture.md), [Systemmigrationen](docs/system-migrations.md).
+
 ## Stand Alpha 89
 
 Alpha 89 speichert Inventare stapelweise, koordiniert gefährliche Aktionen atomar und prozessübergreifend und schließt die in Alpha 88 dokumentierten Lücken bei Geräteauswahl, Cookies und Anmeldung. Der Passphrasenbefehl liegt unter `/opt/triagebox-current/.venv/bin/forensic-triage-web-passphrase`. Einzelheiten: [Sicherheitsarchitektur](docs/security-architecture.md), [Inventararchitektur](docs/inventory-architecture.md).
@@ -22,13 +26,15 @@ Alpha 87 setzt die Sicherheitsbefunde des unabhängigen Reviews zu Alpha 86 soft
   - Power-, Update- und Scanaktionen schließen sich gegenseitig aus.
 - **Dateizugriff:** Inhalte des Beweismediums werden nur deskriptorbasiert, ohne Verfolgung von Symlinks und nur als reguläre Dateien auf dem verifizierten Dateisystem geöffnet. Symlinks werden als eigene Objekte dokumentiert.
 - **Medienidentität:** Sie wird von der Auswahl bis zum letzten Scanschritt geprüft. Bei einer Abweichung wird keine Sichtung registriert, der Fehlversuch wird auditiert und das Gerät in Quarantäne gesetzt.
-- **Parser:** ZIP und ISO laufen in einem eigenen, eingeschränkten Prozess. Das ist keine vollständige Sandbox, und 7-Zip läuft weiter mit root-Rechten.
+- **Parser:** ZIP und ISO laufen in einem eigenen, eingeschränkten Prozess. Das ist keine vollständige Sandbox, und 7-Zip läuft weiter mit root-Rechten. *(Stand Alpha 87/88; seit Alpha 90 siehe oben.)*
 
 ## Verbleibende Sicherheitsrisiken
 
 - Die Aktionssperren wirken gegen Gleichzeitigkeit und Fehlbedienung, nicht gegen jemanden mit root-Rechten; direkt am System gestartete Befehle wie `systemctl reboot` umgehen sie.
 - Kein HTTPS. Passphrase und Sitzungscookie werden über HTTP übertragen. Das ist ein **Freigabeblocker** für jede Dateivorschau und für vertrauliche Inhalte.
-- Der Webdienst läuft als root. Die systemd-Härtung ist konservativ und auf dem Pi ungeprüft. Die Trennung in einen unprivilegierten Webdienst und einen privilegierten Helfer ist ein verbindlicher Folgeauftrag.
+- Der Webdienst läuft als root. Die systemd-Härtung ist konservativ und auf dem Pi ungeprüft. Die Trennung in einen unprivilegierten Webdienst und einen privilegierten Helfer ist für Alpha 91 vorgesehen (Entwurf im Abschlussbericht Alpha 90).
+- Online-Updates vor Alpha 90 (und damit das Update **auf** Alpha 90 durch einen alten Updater) prüfen keine eigene Signatur; sie vertrauen dem GitHub-Konto und TLS. Erst der Updater ab Alpha 90 verlangt signierte Release-Bäume.
+- Die Parser-Sandbox ist auf dem Raspberry Pi (ARM, systemd 252) nicht geprüft.
 - nginx lässt weiterhin alle privaten IPv4-Netze zu. Die Entsperrung ist die eigentliche Zugriffsgrenze.
 - Automounter werden erkannt, aber nicht verhindert. Softwareseitiger Schreibschutz ersetzt keinen Hardware-Schreibblocker.
 - Audit und Prüfsummenmanifest sind ohne Signatur nicht manipulationsfest gegen jemanden mit Schreibzugriff auf die Ablage.

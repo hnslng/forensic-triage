@@ -2,6 +2,8 @@
 
 Stand: **22. Oktober 2026 · v0.2.0-alpha.84**, Release-Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`.
 
+**Release-Kandidat (nicht veröffentlicht): v0.2.0-alpha.90.** Brückenrelease mit Updater-Generation 2 (signierte Release-Bäume, deklarative Systemmigrationen, Healthcheck) und Archivparsern in einer unprivilegierten systemd-Sandbox. Abnahmeergebnisse: Abschlussbericht Alpha 90 (außerhalb des Repositorys). Keine Installation auf LIVE oder Pi.
+
 **Veröffentlichter Stand: 01.12.2026, v0.2.0-alpha.89.** Stapelweise gespeichertes Inventar mit Wiederherstellung, atomare Aktionssperren, Datenträger ohne Partitionstabelle, gekennzeichnete Teilergebnisse. In einer Linux-VM abgenommen: Neuinstallation sowie Online- und Offline-Update von Alpha 86 und Alpha 88. [Prüfnachweis](validation-2026-11-30-alpha89.md). Keine Installation auf dem LIVE-Testsystem oder dem Pi, keine Hardwareprüfung.
 
 **Vorgänger: 29.11.2026, v0.2.0-alpha.88.** Korrekturrelease zu Alpha 87, in einer Linux-VM (Debian 13, amd64) mit virtuellen USB-Sticks abgenommen: Online- und Offline-Update von Alpha 86, frische Installation, Dienstscans. [Prüfnachweis](validation-2026-11-29-alpha88.md). Keine Pi-Installation oder Hardwareprüfung.

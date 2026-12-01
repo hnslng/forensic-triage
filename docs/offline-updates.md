@@ -40,6 +40,13 @@ Der anschließende Sprung Alpha 45 → Alpha 48 wurde am Raspberry Pi erfolgreic
 
 Ein beschädigtes, manipuliertes, altes oder mit einem fremden Schlüssel signiertes Paket wird vor der Aktivierung abgelehnt. Während einer angeforderten Installation sperrt eine Datei unter `/run` zusätzlich neue Fall- und Scanstarts – auch aus einem zweiten Browserfenster.
 
+## Ab Alpha 90 (Updater-Generation 2)
+
+- Das Paket für Alpha 90 wird von jedem Updater ab Alpha 85 angenommen (unveränderte Abhängigkeiten). Es ist zugleich das **Zwischenupdate** für Geräte, die später eine Version überspringen wollen, die Generation 2 voraussetzt.
+- Der Updater ab Alpha 90 legt die Signatur des Pakets neben dem Release ab und prüft vor jeder Systemmigration den gesamten Release-Baum erneut gegen den **auf dem Gerät installierten** Schlüssel.
+- Ein Paket, dessen Richtlinie einen neueren Updater oder eine neuere Ausgangsversion verlangt, wird vor dem Testlauf abgelehnt („OFFLINE-RELEASE IST NICHT DIREKT INSTALLIERBAR“).
+- Migrationen laden nichts nach und installieren keine Systempakete; fehlt ein vorausgesetztes Programm, bricht die Migration vor jeder Änderung ab. Siehe [Systemmigrationen](system-migrations.md).
+
 ## Sperren ab Alpha 89
 
 Eine Installation startet nur ohne laufende Sichtung, Fallarbeit oder anderes Update. Das Update-Skript nimmt zusätzlich exklusiv die Aktivitätssperre unter `/run/forensic-triage-locks/` und bricht ab, solange ein Scanprozess lebt, auch bei Aufruf von Hand. Das Update **von** Alpha 88 läuft noch mit dem alten Skript und seinen Prüfungen.

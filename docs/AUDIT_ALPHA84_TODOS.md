@@ -4,6 +4,18 @@
 
 Stand: **22. Oktober 2026**. Grundlage: der vom Projektinhaber übergebene Prüfbericht zu Alpha 82, gegengeprüft am lokalen Alpha-84-Code (`v0.2.0-alpha.84`, Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`) samt nachfolgender Dokumentation. Keine Programm-, Installer- oder Systemänderung bei dieser Gegenprüfung. Keine Server-/GitHub-Zugriffe, keine Prüfung oder Änderung am FCA-Projekt.
 
+## Ergänzung 01.12.2026 / Alpha 90 (Release-Kandidat)
+
+| Befund / Risiko | Stand Alpha 90 |
+|---|---|
+| 7-Zip analysiert Archive vom Beweismedium als root | **behoben:** 7z/RAR nur in der systemd-Sandbox mit dynamischer UID und ausschließlich `CAP_DAC_READ_SEARCH`; Nachweis in der DEV-VM unter dem echten Dienst |
+| ZIP/ISO-Parser ohne private Dateisystemsicht und ohne seccomp | **behoben:** leere Root-Sicht, seccomp, kein Netz, cgroup-Limits |
+| N14: kein eigenes Budget je Archiv | **teilweise:** 7-Zip je Archiv mit Zeit-, Speicher- und Ausgabelimit; ZIP/ISO je Lauf mit Unit-Limits; neu: eigenes Eintragslimit stoppt keine weiteren Archive |
+| Online-Update ohne eigene Signaturprüfung | **für Updates ab Alpha 90 behoben** (signierte Release-Bäume); das Update *auf* Alpha 90 läuft noch mit dem alten Updater |
+| Updater kann keine Benutzer/Dienste einrichten | **behoben:** deklarative Systemmigrationen (Generation 2) |
+| Webdienst als root | **offen**, Alpha 91 |
+| TSK/Mount als root | **offen** |
+
 ## Ergänzung 01.12.2026 / Alpha 89
 
 | ID | Befund | Alpha 89 | Nachweis | Rest |

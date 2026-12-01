@@ -164,6 +164,8 @@ Alternativ nimmt derselbe Dialog ab Alpha 45 ein signiertes `.tbu`-Paket vom Lap
 
 **Der Rückwechsel ist noch begrenzt:** Dienst- und nginx-Vorlagen werden bereits vor dem Linkwechsel installiert. Nach dem Neustart prüft das Skript den Dienststatus und enthält einen Rückwechselpfad für den Code. Ein fehlgeschlagener Neustartbefehl kann das Skript aber schon davor beenden; Vorlagen, Pakete und andere Änderungen werden nicht vollständig zurückgesetzt. Das ist keine bestätigte Stromausfallsicherheit. Fehlerbehandlung, Wiederaufnahme und vollständige Wiederherstellung sind offene Tests und Entwicklungsaufgaben.
 
+**Ab Alpha 90 (Updater-Generation 2):** Online wird nur noch ein **signierter** Release-Tag installiert (`release/manifest.json` und Signatur, geprüft mit dem auf dem Gerät installierten Schlüssel, bevor Code des Kandidaten läuft). Der Updater wählt den neuesten Tag, den das Gerät direkt installieren darf, und meldet ein nötiges Zwischenupdate. Nach dem Wechsel muss die Anwendung lokal antworten (Healthcheck, bis 30 s); deklarative Systemmigrationen des Releases laufen vorher. Einzelheiten, Zustände und Wiederherstellung: [Systemmigrationen](system-migrations.md). Das Update **auf** Alpha 90 erfolgt noch mit dem bisherigen Updater des Geräts und benötigt keine Systemänderung.
+
 Für Wartung ohne Dashboard bleibt möglich:
 
 Nur ohne laufenden Scan und nach beendetem Fall. Der direkte systemd-Aufruf durch den Administrator umgeht die Fall-/Scanprüfung des HTTP-Handlers; diese Voraussetzung muss hier selbst geprüft werden:
