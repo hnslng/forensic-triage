@@ -131,10 +131,14 @@ def _prepare_root() -> None:
     """Empty, root-owned directory used as the sandbox root (on tmpfs below /run)."""
     try:
         SANDBOX_ROOT.mkdir(mode=0o755, exist_ok=True)
+        info = os.lstat(SANDBOX_ROOT)
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) != 0o755:
+            # The web service runs with UMask=0027; the dynamic parser user must be able to enter "/".
+            os.chmod(SANDBOX_ROOT, 0o755, follow_symlinks=False)
+            info = os.lstat(SANDBOX_ROOT)
     except OSError as exc:
         raise SandboxUnavailable(f"Sandbox-Wurzel nicht anlegbar: {exc}") from exc
-    info = os.lstat(SANDBOX_ROOT)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
         raise SandboxUnavailable("Sandbox-Wurzel hat unsichere Eigentümer oder Rechte")
 
 
