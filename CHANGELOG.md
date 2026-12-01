@@ -2,7 +2,7 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
-## [0.2.0-alpha.89] – Release-Kandidat, nicht veröffentlicht
+## [0.2.0-alpha.89] – 2026-12-01
 
 Robuste Inventarisierung und Betriebssicherheit. Einzelheiten: `docs/inventory-architecture.md`, Prüfnachweis `docs/validation-2026-11-30-alpha89.md`.
 

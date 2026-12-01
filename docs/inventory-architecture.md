@@ -89,3 +89,4 @@ Nur wenn der Kernel weder Partitionen noch einen Tabellentyp meldet: `blkid -p` 
 - Nachträgliche Auswertungen begrenzen weiterhin `hits.json` auf 32 MiB und den Quellbestand auf 512 MiB.
 - Linux-Symlinks und Sonderobjekte erscheinen wie bisher nicht im Explorer.
 - Telefon-Schnellsichtungen nutzen die Arbeitsdatenbank nicht.
+- Die Anzeige „Teilergebnis wird gespeichert“ gilt für die laufende Sichtung, nicht für die Wiederherstellung beim Dienststart; dort sind die betroffenen Aktionen gesperrt, ohne eigene Anzeige.

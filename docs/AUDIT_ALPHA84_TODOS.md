@@ -4,7 +4,7 @@
 
 Stand: **22. Oktober 2026**. Grundlage: der vom Projektinhaber übergebene Prüfbericht zu Alpha 82, gegengeprüft am lokalen Alpha-84-Code (`v0.2.0-alpha.84`, Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`) samt nachfolgender Dokumentation. Keine Programm-, Installer- oder Systemänderung bei dieser Gegenprüfung. Keine Server-/GitHub-Zugriffe, keine Prüfung oder Änderung am FCA-Projekt.
 
-## Ergänzung 30.11.2026 / Alpha 89 (Release-Kandidat)
+## Ergänzung 01.12.2026 / Alpha 89
 
 | ID | Befund | Alpha 89 | Nachweis | Rest |
 |---|---|---|---|---|

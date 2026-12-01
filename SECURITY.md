@@ -4,7 +4,7 @@
 
 TRIAGE//BOX ist ein Alpha-Prototyp. Keine Version ist für den ungeprüften Einsatz mit echten Beweismitteln freigegeben. Hardware-Schreibblocker, verschlüsselte Fallablage, HTTPS, Wiederherstellung und die Raspberry-Pi-Hardware sind nicht formal validiert.
 
-## Stand Alpha 89 (Release-Kandidat)
+## Stand Alpha 89
 
 Alpha 89 speichert Inventare stapelweise, koordiniert gefährliche Aktionen atomar und prozessübergreifend und schließt die in Alpha 88 dokumentierten Lücken bei Geräteauswahl, Cookies und Anmeldung. Der Passphrasenbefehl liegt unter `/opt/triagebox-current/.venv/bin/forensic-triage-web-passphrase`. Einzelheiten: [Sicherheitsarchitektur](docs/security-architecture.md), [Inventararchitektur](docs/inventory-architecture.md).
 

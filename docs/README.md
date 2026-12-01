@@ -38,11 +38,12 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 Diese Unterlagen gehören nicht zum Bedien- oder Installationsablauf auf dem Raspberry Pi, bleiben aber für Reproduzierbarkeit und Werkzeugvalidierung erhalten:
 
 - [Generische Entwicklungsumgebung](development-setup.md)
+- [Prüfnachweis Alpha 89](validation-2026-11-30-alpha89.md)
 - [Validierung vom 26. August 2026](validation-2026-08-26.md)
 
 ## Maßgeblicher Stand
 
-Die Paketversion steht in `pyproject.toml` und `src/forensic_triage/__init__.py`. Die aktuelle Programmversion ist 0.2.0-alpha.64. Dafür lautet die Python-Version gemäß PEP 440 `0.2.0a64`; der Git-Tag lautet `v0.2.0-alpha.64`.
+Die Paketversion steht in `pyproject.toml` und `src/forensic_triage/__init__.py`. Die aktuelle Programmversion ist 0.2.0-alpha.89. Dafür lautet die Python-Version gemäß PEP 440 `0.2.0a89`; der Git-Tag lautet `v0.2.0-alpha.89`.
 
 Anleitungen im Repository sind Entwicklungs- und Betriebsunterlagen für den privaten Prototyp. Sie ersetzen keine behördlichen Vorgaben, Verfahrensanweisungen, Freigaben oder formale Werkzeugvalidierung.
 
