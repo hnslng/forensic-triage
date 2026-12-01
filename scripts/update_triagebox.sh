@@ -223,6 +223,12 @@ else
   safe_target="${target//[^A-Za-z0-9._-]/_}"
   candidate="$RELEASES_ROOT/$safe_target"
   install -d -m 0755 "$RELEASES_ROOT"
+  # A checkout left by an earlier, failed attempt is never reused (it may be incomplete or
+  # manipulated); it is not the active release, so it is replaced by a fresh checkout.
+  if [[ -e "$candidate" && "$(readlink -f "$candidate")" != "$CURRENT_ROOT" ]]; then
+    git -C "$UPDATE_GIT_ROOT" worktree remove --force "$candidate" 2>/dev/null || rm -rf -- "$candidate"
+    git -C "$UPDATE_GIT_ROOT" worktree prune
+  fi
   if [[ ! -e "$candidate" ]]; then
     write_status "installing" "NEUE VERSION WIRD GETRENNT VORBEREITET" "$target" "$current_version"
     failure_message="GIT-RELEASE KONNTE NICHT VORBEREITET WERDEN"
