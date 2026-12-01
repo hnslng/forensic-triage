@@ -358,7 +358,7 @@ def _seven_zip_in_process() -> bool:
 
 def _parser_command() -> list[str]:
     """Command of the parser process; inside the sandbox it runs as a dynamic, unprivileged user."""
-    return [str(parser_sandbox.code_locations()["interpreter"]), "-m", "forensic_triage.container_parser"]
+    return [str(parser_sandbox.code_locations()["interpreter"]), "-s", "-m", "forensic_triage.container_parser"]
 
 
 def _spawn_parser(items: list[tuple[int, int, str]], limits: ContainerLimits, seconds: float,

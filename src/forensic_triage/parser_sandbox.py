@@ -102,15 +102,23 @@ def mode() -> str:
     return "unavailable"
 
 
-def code_locations() -> dict[str, Path]:
-    """Real (symlink-free) locations of the interpreter environment and of this package."""
+def code_locations() -> dict[str, Any]:
+    """Real (symlink-free) locations of the interpreter, its packages and this package.
+
+    The sandbox executes the resolved base interpreter (for example ``/usr/bin/python3.13``)
+    instead of the virtual environment's symlink: a release or test copy may sit below a
+    directory that only root can traverse, and systemd resolves the executable before the
+    parser receives any capability.
+    """
+    import site
+
     package_parent = Path(__file__).resolve().parent.parent
     prefix = Path(sys.prefix).resolve()
     base_prefix = Path(sys.base_prefix).resolve()
-    interpreter = prefix / "bin" / Path(sys.executable).name
-    if not interpreter.exists():
-        interpreter = prefix / "bin" / "python3"
-    return {"code": package_parent, "prefix": prefix, "base_prefix": base_prefix, "interpreter": interpreter}
+    interpreter = Path(sys.executable).resolve()
+    packages = [Path(path).resolve() for path in site.getsitepackages() if Path(path).is_dir()]
+    return {"code": package_parent, "prefix": prefix, "base_prefix": base_prefix, "interpreter": interpreter,
+            "packages": packages, "python_path": [package_parent, *packages]}
 
 
 def _world_readable(path: Path) -> bool:
@@ -149,7 +157,7 @@ def unit_properties(kind: str, memory_mb: int, runtime_seconds: float, descripto
     if kind == "7zip":
         # Measured necessity: 7-Zip re-opens /proc/self/fd/N, which checks file permissions.
         capabilities.append("CAP_DAC_READ_SEARCH")
-    elif not (_world_readable(locations["code"]) and _world_readable(locations["prefix"])):
+    elif not all(_world_readable(path) for path in locations["python_path"]):
         # Release or test copy readable by root only (lesson N2/N18): the parser may read
         # its own code, nothing else is visible inside the sandbox.
         capabilities.append("CAP_DAC_READ_SEARCH")
@@ -168,10 +176,12 @@ def unit_properties(kind: str, memory_mb: int, runtime_seconds: float, descripto
         "CapabilityBoundingSet=" + " ".join(capabilities),
         "AmbientCapabilities=" + " ".join(capabilities),
     ]
-    for key in ("base_prefix", "prefix", "code"):
-        path = locations[key]
-        if path != Path("/usr") and not str(path).startswith("/usr/"):
-            properties.append(f"BindReadOnlyPaths={path}")
+    bound: list[Path] = []
+    for path in (locations["base_prefix"], locations["interpreter"].parent, *locations["python_path"]):
+        if path == Path("/usr") or str(path).startswith("/usr/") or any(path == b or b in path.parents for b in bound):
+            continue
+        bound.append(path)
+        properties.append(f"BindReadOnlyPaths={path}")
     return properties, capabilities
 
 
@@ -232,7 +242,8 @@ def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
                            "Root-Rechten analysiert")
     locations = code_locations()
     environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                   "PYTHONPATH": str(locations["code"])}
+                   "PYTHONNOUSERSITE": "1",
+                   "PYTHONPATH": ":".join(str(path) for path in locations["python_path"])}
     parser_command = list(command or [str(locations["interpreter"]), "-m", "forensic_triage.container_parser"])
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     unit = f"triagebox-parser-{kind}-{os.getpid()}-{next(_counter)}"
