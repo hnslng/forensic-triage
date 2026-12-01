@@ -352,6 +352,10 @@ def test_state_file_is_replaced_atomically(tmp_path):
     assert errors == [] and not list(tmp_path.glob(".system-migrations.*"))
 
 
-def test_this_release_ships_no_migration_and_is_ready(tmp_path):
+def test_this_release_starts_only_after_its_own_migrations(tmp_path):
+    from forensic_triage.release_trust import load_policy
+
     root = Path(__file__).resolve().parents[1]
-    assert sm.readiness(root, tmp_path / "none.json") == (True, "")
+    required = load_policy((root / "deploy/release-policy.json").read_bytes())["migrations"]
+    ready, reason = sm.readiness(root, tmp_path / "none.json")
+    assert ready is (not required), reason

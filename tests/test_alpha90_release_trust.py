@@ -172,9 +172,16 @@ def test_unsigned_or_foreign_tags_are_never_selected(tmp_path):
     assert chosen["target"] == "" and "ungültig" in chosen["refused"][0]
 
 
-def test_shipped_policy_of_this_release_is_valid_and_bootstrappable():
+def test_shipped_policy_of_this_release_is_valid():
+    from forensic_triage import __version__
+    from forensic_triage.system_migrations import Runner
+
     root = Path(__file__).resolve().parents[1]
     shipped = rt.load_policy((root / rt.POLICY_PATH).read_bytes())
-    # Alpha 90 is installed by the old updaters (generation 1) and needs no migration itself.
-    assert shipped["minimum_updater_generation"] == 1 and shipped["migrations"] == []
     assert shipped["updater_generation"] == rt.UPDATER_GENERATION == 2
+    runner = Runner(root, root / "unused.json", __version__, __version__, None)
+    for migration_id in shipped["migrations"]:  # every listed migration exists and is valid
+        runner.load(migration_id)
+    if __version__ == "0.2.0a90":
+        # The bridge release is installed by the old updaters (generation 1) and needs no migration itself.
+        assert shipped["minimum_updater_generation"] == 1 and shipped["migrations"] == []
