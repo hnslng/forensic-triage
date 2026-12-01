@@ -272,6 +272,9 @@ def prepare_bundle(
             if marker.is_file() and \
                hashlib.sha256(marker.read_bytes()).hexdigest() == manifest_digest and \
                _stored_payload_matches(destination, expected):
+                stored_signature = destination / ".triagebox-offline-manifest.sig"
+                if not stored_signature.is_file():  # staged by an updater before generation 2
+                    stored_signature.write_bytes(signature)
                 return version
             raise ValueError("Release-Ziel existiert bereits mit anderem oder unvollständigem Inhalt.")
         staging = Path(tempfile.mkdtemp(prefix=f".{version}-", dir=releases_root))
@@ -298,7 +301,11 @@ def prepare_bundle(
                     raise ValueError("Prüfsumme einer Paketdatei stimmt nicht.")
                 target.chmod(record["mode"])
             (staging / marker_name).write_bytes(manifest_raw)
+            # Kept so the signature can be checked again right before a system migration.
+            (staging / ".triagebox-offline-manifest.sig").write_bytes(signature)
             (staging / ".triagebox-release").write_text(f"{version}\n", encoding="ascii")
+            # mkdtemp creates 0700; the release must be readable like an online release (N2/N18).
+            staging.chmod(0o755)
             os.replace(staging, destination)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)

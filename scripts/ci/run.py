@@ -47,6 +47,7 @@ STEPS = {
     "Run automated tests as root from a root-only copy (like the updater)": "linux",
     "Validate nginx and systemd deployment templates": "linux",
     "Parser privilege drop works under the real service sandbox": "linux",
+    "Archive parser sandbox starts from inside the real web service sandbox": "linux",
 }
 INSTALL_STEP = "Install package and test dependencies"
 BROWSER_INSTALL_STEP = "Install Chromium for offline UI tests"

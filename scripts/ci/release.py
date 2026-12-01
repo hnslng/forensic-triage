@@ -88,7 +88,9 @@ def installed(tag: str) -> bool:
 def service_scans(fixtures: tuple[str, ...] = ("fat32", "ntfs")) -> None:
     for fixture in fixtures:
         run(f"Dienstscan über nginx ({fixture}, Archivsuche)", dev(f"sudo -n tbx-itest run e2e {fixture}"),
-            (r'scan: 201 .*"scan_status": "complete", "files": 12,', r'"entries_indexed": 5', r"parser: .*dropped"))
+            (r'scan: 201 .*"scan_status": "complete", "files": 12,', r'"entries_indexed": 5',
+             # Alpha 90+: parsers run in the transient systemd sandbox (before: privilege drop to nobody).
+             r"parser: .*('privileges': 'dropped'|'kind': 'systemd')"))
 
 
 def update_path(kind: str, base: str, label: str, tag: str, published: bool, commit: str) -> None:

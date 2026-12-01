@@ -2325,10 +2325,32 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def _refuse_unready_release() -> None:
+    """Do not start a release whose required system migrations are missing (Alpha 90).
+
+    An updater before generation 2 cannot run migrations; if it installed such a release
+    anyway, the service exits here and that updater restores the previous release.
+    """
+    from .system_migrations import DEFAULT_STATE, readiness
+
+    release_root = Path(__file__).resolve().parents[2]
+    state = Path(os.environ.get("FORENSIC_TRIAGE_MIGRATION_STATE", str(DEFAULT_STATE)))
+    try:
+        ready, reason = readiness(release_root, state)
+    except Exception as exc:  # an unreadable policy is a broken release, not a reason to run
+        ready, reason = False, f"Release-Richtlinie unlesbar: {exc}"
+    if not ready:
+        import sys
+
+        print(f"TRIAGE//BOX startet nicht: {reason}", file=sys.stderr, flush=True)
+        raise SystemExit(78)
+
+
 def main() -> None:
     args = parser().parse_args()
     if args.scan_timeout <= 0 or args.command_timeout <= 0:
         raise SystemExit("Zeitlimits müssen größer als null sein.")
+    _refuse_unready_release()
     serve(
         args.host, args.port, args.web_root, args.results, args.profile, args.casefiles,
         args.scan_timeout, args.command_timeout,

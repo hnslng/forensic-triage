@@ -2,7 +2,15 @@
 
 # Deliberate online or signed-offline updater. Every candidate is prepared and
 # tested separately; the live release changes only through an atomic symlink.
+#
+# Updater generation 2 (Alpha 90): every candidate installed by this script must be
+# signed (online: release/manifest.json + .sig in the tag; offline: the bundle
+# manifest) with a key from the allowed-signers file already installed on the device.
+# Only then may the candidate's declarative system migrations run (see
+# docs/system-migrations.md). Candidates read FORENSIC_TRIAGE_UPDATER_GENERATION to
+# refuse an updater that is too old.
 set -euo pipefail
+export FORENSIC_TRIAGE_UPDATER_GENERATION=2
 
 ACTION="${1:-}"
 CONFIG_FILE="/etc/forensic-triage/triage.env"
@@ -26,6 +34,9 @@ OFFLINE_PACKAGE="${FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE:-/var/lib/forensic-triage
 ALLOWED_SIGNERS="${FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS:-/etc/forensic-triage/offline-update-allowed-signers}"
 GUARD_FILE="${FORENSIC_TRIAGE_UPDATE_GUARD_FILE:-/run/forensic-triage-update-requested}"
 LOCK_DIR="${FORENSIC_TRIAGE_LOCK_DIR:-$(dirname "$GUARD_FILE")/forensic-triage-locks}"
+MIGRATION_STATE="${FORENSIC_TRIAGE_MIGRATION_STATE:-/var/lib/forensic-triage/system-migrations.json}"
+export FORENSIC_TRIAGE_MIGRATION_STATE="$MIGRATION_STATE"
+HEALTH_SECONDS="${FORENSIC_TRIAGE_UPDATE_HEALTH_SECONDS:-30}"
 target=""
 current_version="unbekannt"
 failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
@@ -97,6 +108,12 @@ if [[ -z "$CURRENT_ROOT" || ! -x "$CURRENT_ROOT/.venv/bin/forensic-triage-web" ]
   exit 1
 fi
 current_version="$("$CURRENT_ROOT/.venv/bin/forensic-triage-web" --version 2>/dev/null | awk '{print $NF}' || printf 'unbekannt')"
+TRUST=("$CURRENT_ROOT/.venv/bin/python" -m forensic_triage.release_trust)
+if [[ "$ACTION" != "check" ]] && ! "$CURRENT_ROOT/.venv/bin/python" -m forensic_triage.system_migrations \
+    --state "$MIGRATION_STATE" blockers >/dev/null; then
+  failure_message="SYSTEMMIGRATION ERFORDERT WIEDERHERSTELLUNG – UPDATES GESPERRT"
+  exit 1
+fi
 candidate=""
 if [[ "$ACTION" == "offline" ]]; then
   write_status "installing" "OFFLINE-PAKET WIRD SIGNATURGEPRÜFT" "" "$current_version"
@@ -117,6 +134,10 @@ if [[ "$ACTION" == "offline" ]]; then
     exit 1
   fi
   candidate="$RELEASES_ROOT/$target"
+  failure_message="OFFLINE-RELEASE IST NICHT DIREKT INSTALLIERBAR (ZWISCHENUPDATE ODER NEUERER UPDATER ERFORDERLICH)"
+  if ! "${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null; then
+    exit 1
+  fi
   write_status "installing" "OFFLINE-RELEASE WIRD GETRENNT VORBEREITET" "$target" "$current_version"
   if [[ ! -x "$candidate/.venv/bin/python" ]]; then
     if [[ -e "$candidate/.venv" ]]; then
@@ -144,10 +165,29 @@ else
   write_status "checking" "FREIGEGEBENE VERSION WIRD GEPRÜFT" "" "$current_version"
   failure_message="GIT-REPOSITORY NICHT ERREICHBAR ODER NICHT BERECHTIGT"
   git -C "$UPDATE_GIT_ROOT" fetch --prune --tags "$UPDATE_REMOTE"
-  target="$(git -C "$UPDATE_GIT_ROOT" tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)"
-  if [[ -z "$target" ]]; then
+  mapfile -t tags < <(git -C "$UPDATE_GIT_ROOT" tag --list 'v[0-9]*' --sort=-version:refname | head -n 12)
+  if (( ${#tags[@]} == 0 )); then
     failure_message="KEINE FREIGEGEBENE VERSION GEFUNDEN"
     exit 1
+  fi
+  failure_message="SIGNATUR DER FREIGEGEBENEN VERSION KONNTE NICHT GEPRÜFT WERDEN"
+  selection="$("${TRUST[@]}" select "$UPDATE_GIT_ROOT" "$ALLOWED_SIGNERS" "$current_version" "${tags[@]}")"
+  target="$(printf '%s' "$selection" | "$CURRENT_ROOT/.venv/bin/python" -c 'import json,sys; print(json.load(sys.stdin)["target"])')"
+  newest="$(printf '%s' "$selection" | "$CURRENT_ROOT/.venv/bin/python" -c 'import json,sys; print(json.load(sys.stdin)["newest"])')"
+  if [[ -z "$target" ]]; then
+    newer_unsigned="$("$CURRENT_ROOT/.venv/bin/python" -c \
+      'import sys; from forensic_triage.offline_update import compare_release_to_installed as c; print(int(c(sys.argv[1], sys.argv[2]) > 0))' \
+      "${tags[0]}" "$current_version" 2>/dev/null || echo 0)"
+    if [[ -n "$newest" ]]; then
+      write_status "error" "NEUERE VERSION $newest IST VON DIESEM GERÄT NICHT DIREKT INSTALLIERBAR" "$newest" "$current_version"
+      finished=true
+      exit 1
+    elif [[ "$newer_unsigned" == "1" ]]; then
+      write_status "error" "NEUERE VERSION IST NICHT SIGNIERT – INSTALLATION VERWEIGERT" "${tags[0]}" "$current_version"
+      finished=true
+      exit 1
+    fi
+    target="${tags[0]}"
   fi
   failure_message="INSTALLIERTE UND FREIGEGEBENE VERSION SIND NICHT VERGLEICHBAR"
   if ! target_relation="$("$CURRENT_ROOT/.venv/bin/python" -c \
@@ -163,6 +203,8 @@ else
       write_status "current" "AKTUELLE VERSION IST BEREITS INSTALLIERT" "$target" "$current_version"
     elif (( target_relation < 0 )); then
       write_status "current" "KEINE NEUERE FREIGEGEBENE VERSION VERFÜGBAR" "$target" "$current_version"
+    elif [[ -n "$newest" && "$newest" != "$target" ]]; then
+      write_status "available" "ZWISCHENUPDATE AUF $target ERFORDERLICH, DANACH $newest" "$target" "$current_version"
     else
       write_status "available" "UPDATE IST BEREIT ZUR INSTALLATION" "$target" "$current_version"
     fi
@@ -186,6 +228,9 @@ else
     failure_message="GIT-RELEASE KONNTE NICHT VORBEREITET WERDEN"
     git -C "$UPDATE_GIT_ROOT" worktree add --detach "$candidate" "$target"
   fi
+  # Nothing from the candidate runs before every file matches the signed manifest.
+  failure_message="SIGNATUR ODER INHALT DER NEUEN VERSION IST UNGÜLTIG"
+  "${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null
   if [[ ! -x "$candidate/.venv/bin/python" ]]; then
     python3 -m venv "$candidate/.venv"
   fi
@@ -203,6 +248,28 @@ settings_root="${FORENSIC_TRIAGE_SETTINGS_ROOT:-$(dirname "${FORENSIC_TRIAGE_CAS
 profile_source="${FORENSIC_TRIAGE_PROFILE:-$CURRENT_ROOT/profiles/default.yaml}"
 if [[ -f "$candidate/scripts/migrate_settings.py" ]]; then
   "$candidate/.venv/bin/python" "$candidate/scripts/migrate_settings.py" "$profile_source" "$settings_root"
+fi
+
+# Declarative system migrations of the verified candidate (docs/system-migrations.md).
+# The tree is verified again with the CURRENT code right before; tests ran in between.
+failure_message="SIGNATUR ODER INHALT DER NEUEN VERSION IST UNGÜLTIG"
+"${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null
+applied_file="$(mktemp)"
+write_status "installing" "SYSTEMMIGRATIONEN WERDEN GEPRÜFT" "$target" "$current_version"
+set +e
+"$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" apply \
+  --release-root "$candidate" --release-version "$target" --installed-version "$current_version" \
+  --allowed-signers "$ALLOWED_SIGNERS" --applied-out "$applied_file"
+migration_result=$?
+set -e
+applied_migrations="$(cat "$applied_file" 2>/dev/null || true)"
+rm -f "$applied_file"
+if (( migration_result == 7 )); then
+  failure_message="SYSTEMMIGRATION FEHLGESCHLAGEN – WIEDERHERSTELLUNG ERFORDERLICH, UPDATES GESPERRT"
+  exit 1
+elif (( migration_result != 0 )); then
+  failure_message="SYSTEMMIGRATION ABGELEHNT – KEINE ÄNDERUNG VORGENOMMEN"
+  exit 1
 fi
 
 # Apply deployment templates from the tested candidate before switching code.
@@ -243,13 +310,36 @@ systemctl daemon-reload
 systemctl restart systemd-journald.service
 journalctl --flush
 
+# Healthy means: unit active AND the application answers on its local port.
+healthy() {
+  local deadline=$((SECONDS + HEALTH_SECONDS))
+  while (( SECONDS < deadline )); do
+    if systemctl is-active --quiet forensic-triage-web.service && \
+       "$candidate/.venv/bin/python" -c 'import sys,urllib.request
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/auth/status", timeout=3) as r: sys.exit(0 if r.status == 200 else 1)' \
+         "$web_port" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 previous_root="$CURRENT_ROOT"
 ln -s "$candidate" "${RUNTIME_LINK}.next"
 mv -Tf "${RUNTIME_LINK}.next" "$RUNTIME_LINK"
 systemctl restart forensic-triage-web.service
 systemctl reload nginx.service
-sleep 2
-if ! systemctl is-active --quiet forensic-triage-web.service; then
+if ! healthy; then
+  # Never start an older release on a system configuration it does not support.
+  if [[ -n "${applied_migrations// /}" ]] && ! "$candidate/.venv/bin/python" -m forensic_triage.system_migrations \
+      --state "$MIGRATION_STATE" rollback-allowed --previous-root "$previous_root" $applied_migrations; then
+    "$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" \
+      block "Neue Version $target startet nicht; Rückfall wegen Systemmigration nicht zulässig" || true
+    systemctl stop forensic-triage-web.service || true
+    failure_message="NEUE VERSION STARTET NICHT – RÜCKFALL NICHT ZULÄSSIG, WIEDERHERSTELLUNG ERFORDERLICH"
+    exit 1
+  fi
   ln -s "$previous_root" "${RUNTIME_LINK}.rollback"
   mv -Tf "${RUNTIME_LINK}.rollback" "$RUNTIME_LINK"
   systemctl restart forensic-triage-web.service || true

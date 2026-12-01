@@ -123,7 +123,10 @@ def _event(state: dict[str, Any], migration: str, message: str) -> None:
 
 
 def blocking_migrations(state: dict[str, Any]) -> list[str]:
-    return sorted(key for key, value in state["migrations"].items() if value.get("state") == "recovery_required")
+    blocked = [key for key, value in state["migrations"].items() if value.get("state") == "recovery_required"]
+    if state.get("blocked"):
+        blocked.append(f"Updater: {state['blocked'].get('reason', '')}")
+    return sorted(blocked)
 
 
 # ---------------------------------------------------------------- validation
@@ -619,7 +622,11 @@ def readiness(release_root: Path, state_path: Path = DEFAULT_STATE) -> tuple[boo
 
 
 def rollback_allowed(previous_root: Path, applied: list[str], state_path: Path = DEFAULT_STATE) -> tuple[bool, str]:
-    """May the updater switch back to *previous_root* after migrations ran in this update?"""
+    """May the updater switch back to *previous_root* after migrations ran in this update?
+
+    Only when every migration of this update declared itself backward compatible and the
+    previous release supports the resulting system generation.
+    """
     state = load_state(state_path)
     incompatible = [m for m in applied if not state["migrations"].get(m, {}).get("backward_compatible", False)]
     if incompatible:
@@ -627,8 +634,8 @@ def rollback_allowed(previous_root: Path, applied: list[str], state_path: Path =
     policy_file = Path(previous_root) / POLICY_PATH
     policy = load_policy(policy_file.read_bytes()) if policy_file.exists() else legacy_policy()
     low, high = policy["compatible_system_generations"]
-    if not low <= state["system_generation"] <= high and incompatible:
-        return False, "Vorversion unterstützt die Systemgeneration nicht"
+    if not low <= state["system_generation"] <= high:
+        return False, f"Vorversion unterstützt Systemgeneration {state['system_generation']} nicht"
     return True, ""
 
 
@@ -654,6 +661,9 @@ def main(argv: list[str] | None = None) -> int:
     rollback.add_argument("--previous-root", type=Path, required=True)
     rollback.add_argument("applied", nargs="*")
     commands.add_parser("status")
+    commands.add_parser("blockers", help="Rückgabewert 8, wenn Updates gesperrt sind")
+    block = commands.add_parser("block", help="Updates sperren (vom Updater bei unzulässigem Rückfall)")
+    block.add_argument("reason")
     acknowledge = commands.add_parser("acknowledge-recovery",
                                       help="nach manueller Wiederherstellung (docs/system-migrations.md)")
     acknowledge.add_argument("migration")
@@ -661,6 +671,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "status":
             print(json.dumps(load_state(args.state), ensure_ascii=False, indent=1))
+            return 0
+        if args.command == "blockers":
+            blocked = blocking_migrations(load_state(args.state))
+            print("\n".join(blocked) or "keine")
+            return 8 if blocked else 0
+        if args.command == "block":
+            state = load_state(args.state)
+            state["blocked"] = {"reason": args.reason[:300], "at": _now()}
+            _event(state, "updater", f"Updates gesperrt: {args.reason}")
+            save_state(args.state, state)
             return 0
         if args.command == "ready":
             ok, reason = readiness(args.release_root, args.state)
@@ -675,6 +695,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("nur root", file=sys.stderr)
                 return 2
             state = load_state(args.state)
+            if args.migration == "updater" and state.get("blocked"):
+                state.pop("blocked")
+                _event(state, "updater", "Sperre vom Betreiber nach Wiederherstellung aufgehoben")
+                save_state(args.state, state)
+                return 0
             entry = state["migrations"].get(args.migration)
             if not entry or entry.get("state") != "recovery_required":
                 print("keine Wiederherstellung für diese Migration offen", file=sys.stderr)

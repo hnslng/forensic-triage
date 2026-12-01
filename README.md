@@ -1,6 +1,6 @@
 # TRIAGE//BOX
 
-**Version 0.2.0-alpha.89 · private Alpha-Entwicklungsfassung · Deutsch / English**
+**Version 0.2.0-alpha.90 · private Alpha-Entwicklungsfassung · Deutsch / English**
 
 Alpha 89 speichert das Inventar während der Sichtung stapelweise und liefert nach Abbruch, Absturz oder Neustart ein gekennzeichnetes Teilergebnis, braucht für große Bestände deutlich weniger Arbeitsspeicher, sperrt widersprüchliche Aktionen atomar und sichtet auch FAT, exFAT, NTFS und ext ohne Partitionstabelle. [Prüfnachweis](docs/validation-2026-11-30-alpha89.md), [Inventararchitektur](docs/inventory-architecture.md). Nach einem Update `ntfs-3g` prüfen (Updates installieren keine Systempakete). Pi-Installation und Hardwareabnahme stehen aus.
 

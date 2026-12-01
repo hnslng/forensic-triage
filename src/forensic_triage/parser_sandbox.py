@@ -375,3 +375,39 @@ def bounded_run(command: list[str], pass_fds: tuple[int, ...], timeout: float, o
             process.kill()
             process.wait()
     return (None if problem else process.returncode), b"".join(chunks), problem
+
+
+def selftest() -> int:
+    """Start both sandbox kinds and check identity and isolation; used by CI under the web service sandbox."""
+    code = ("import json, socket; from forensic_triage.parser_sandbox import describe_process as d; "
+            "r = {}\n"
+            "try:\n socket.create_connection(('127.0.0.1', 80), 1); r['net'] = 'allowed'\n"
+            "except OSError as e:\n r['net'] = type(e).__name__\n"
+            "print(json.dumps({'p': d(), **r}))")
+    if mode() != "systemd":
+        print(json.dumps({"mode": mode(), "result": "FAIL"}))
+        return 1
+    failures: list[str] = []
+    for kind in ("python", "7zip"):
+        messages, timed_out, error = run(kind, {"kind": kind, "items": [], "seconds": 5, "limits": {}}, [], 5, 128,
+                                         command=[str(code_locations()["interpreter"]), "-c", code])
+        found = next((m for m in messages if "p" in m), None)
+        if error or timed_out or found is None:
+            failures.append(f"{kind}: {error or 'kein Ergebnis'}")
+            continue
+        process = found["p"]
+        print(json.dumps({"kind": kind, "uid": process.get("uid"), "CapEff": process.get("CapEff"),
+                          "NoNewPrivs": process.get("NoNewPrivs"), "Seccomp": process.get("Seccomp"),
+                          "root": process.get("visible_root"), "network": found.get("net")}, ensure_ascii=False))
+        if process.get("uid") == 0 or process.get("NoNewPrivs") != "1" or process.get("Seccomp") != "2" \
+                or int(process.get("CapEff", "0"), 16) & ~(1 << 2) or found.get("net") == "allowed" \
+                or {"home", "opt", "srv", "mnt", "media"} & set(process.get("visible_root", [])):
+            failures.append(f"{kind}: Isolation unvollständig")
+    print("parser sandbox selftest:", "ok" if not failures else "FAIL " + "; ".join(failures))
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["selftest"]:
+        raise SystemExit(selftest())
+    raise SystemExit("Verwendung: python -m forensic_triage.parser_sandbox selftest")

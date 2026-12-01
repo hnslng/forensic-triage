@@ -48,6 +48,15 @@ jobs:
             | grep -E '^(User|NoNewPrivileges|Private|Protect|Restrict|LockPersonality|SystemCall|UMask|Capability)')
           sudo systemd-run --wait --pipe --quiet "${properties[@]}" /usr/bin/python3 -c \
             'import os; os.setgroups([]); os.setresgid(65534, 65534, 65534); os.setresuid(65534, 65534, 65534); print("privilege drop ok")'
+      - name: Archive parser sandbox starts from inside the real web service sandbox
+        run: |
+          # Alpha 90: the scan worker (inside the hardened web service) starts every archive parser as a
+          # transient, unprivileged systemd unit. Check that this works under the service's own hardening.
+          properties=()
+          while IFS= read -r line; do properties+=(-p "$line"); done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' deploy/forensic-triage-web.service.in \
+            | grep -E '^(User|NoNewPrivileges|Private|Protect|Restrict|LockPersonality|SystemCall|UMask|Capability)')
+          sudo systemd-run --wait --pipe --quiet "${properties[@]}" -p WorkingDirectory="$PWD" \
+            -E PYTHONPATH="$PWD/src" /usr/bin/python3 -m forensic_triage.parser_sandbox selftest
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
