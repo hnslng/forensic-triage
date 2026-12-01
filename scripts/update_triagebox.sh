@@ -108,6 +108,12 @@ if [[ -z "$CURRENT_ROOT" || ! -x "$CURRENT_ROOT/.venv/bin/forensic-triage-web" ]
   exit 1
 fi
 current_version="$("$CURRENT_ROOT/.venv/bin/forensic-triage-web" --version 2>/dev/null | awk '{print $NF}' || printf 'unbekannt')"
+if [[ ! "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+  # A release that does not start (e.g. after a blocked, acknowledged migration failure) must stay
+  # updatable: read the version from the package instead of the application entry point.
+  current_version="$("$CURRENT_ROOT/.venv/bin/python" -c 'import forensic_triage; print(forensic_triage.__version__)' \
+    2>/dev/null || printf 'unbekannt')"
+fi
 TRUST=("$CURRENT_ROOT/.venv/bin/python" -m forensic_triage.release_trust)
 if [[ "$ACTION" != "check" ]] && ! "$CURRENT_ROOT/.venv/bin/python" -m forensic_triage.system_migrations \
     --state "$MIGRATION_STATE" blockers >/dev/null; then
