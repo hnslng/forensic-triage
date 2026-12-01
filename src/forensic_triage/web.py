@@ -621,8 +621,11 @@ class Reservation:
     def release(self) -> None:
         if self._undo is not None:
             undo, self._undo = self._undo, None
-            undo()
+            # File locks first, in-memory state second: whoever sees the in-memory state cleared can
+            # immediately take the locks (other processes, e.g. the updater). In the short window in
+            # between, this service itself still refuses - the conservative direction.
             self.locks.release()
+            undo()
 
 
 def _system_refusal(server: Any) -> str:
