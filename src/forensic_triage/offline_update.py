@@ -276,7 +276,17 @@ def prepare_bundle(
                 if not stored_signature.is_file():  # staged by an updater before generation 2
                     stored_signature.write_bytes(signature)
                 return version
-            raise ValueError("Release-Ziel existiert bereits mit anderem oder unvollständigem Inhalt.")
+            same_package = marker.is_file() and not marker.is_symlink() and \
+                hashlib.sha256(marker.read_bytes()).hexdigest() == manifest_digest
+            if same_package or destination.resolve() == Path(current_root).resolve():
+                # This package was staged before and changed since, or it is the live release: refuse.
+                raise ValueError("Release-Ziel existiert bereits mit anderem oder unvollständigem Inhalt.")
+            # Leftover of an earlier, failed attempt with other content (e.g. an online checkout of
+            # the same version): never active, never reused; replaced by this verified package (Alpha 90).
+            if destination.is_symlink():
+                destination.unlink()
+            else:
+                shutil.rmtree(destination)
         staging = Path(tempfile.mkdtemp(prefix=f".{version}-", dir=releases_root))
         try:
             for path, record in expected.items():

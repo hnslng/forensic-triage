@@ -102,6 +102,24 @@ def test_previously_staged_bundle_is_rechecked_before_retry(tmp_path):
         prepare_bundle(package, releases, allowed, "0.2.0a44", repository)
 
 
+def test_leftover_of_another_attempt_is_replaced_by_the_verified_package(tmp_path):
+    """Alpha 90: a failed online checkout of the same version must not block the offline path forever."""
+    key, allowed = make_signing_key(tmp_path)
+    repository = make_release(tmp_path, allowed)
+    package = tmp_path / "release.tbu"
+    build_bundle(repository, "v0.2.0-alpha.45", package, key)
+    releases = tmp_path / "releases"
+    leftover = releases / "v0.2.0-alpha.45"
+    (leftover / "web").mkdir(parents=True)
+    (leftover / "web/index.html").write_text("Rest eines abgebrochenen Online-Versuchs\n")
+    (leftover / "evil.py").write_text("x")
+    version = prepare_bundle(package, releases, allowed, "0.2.0a44", repository)
+    assert not (releases / version / "evil.py").exists()
+    assert (releases / version / "web/index.html").read_text() != "Rest eines abgebrochenen Online-Versuchs\n"
+    assert (releases / version / ".triagebox-offline-manifest.sig").is_file()
+    assert oct((releases / version).stat().st_mode & 0o777) == "0o755"
+
+
 def test_tampered_bundle_is_rejected_before_extraction(tmp_path):
     key, allowed = make_signing_key(tmp_path)
     repository = make_release(tmp_path, allowed)
