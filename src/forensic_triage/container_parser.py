@@ -1,21 +1,23 @@
-"""Separate parser process for ZIP and ISO directory metadata.
+"""Separate parser process for archive directory metadata (ZIP, ISO, 7z, RAR).
 
-The scan worker opens every container through :mod:`evidence_access` and passes
-only the already verified file descriptors to this process. The process never
-receives or resolves a path on the medium or the host.
+The scan worker opens every container through :mod:`evidence_access` and sends
+only the already verified file descriptors (``SCM_RIGHTS`` over the socket on
+standard input, see :mod:`parser_sandbox`). The process never receives or
+resolves a path on the medium or the host.
 
-Restrictions applied before any untrusted byte is parsed (where the platform
-allows them):
+Since Alpha 90 a scan worker running as root starts this module only inside a
+transient systemd sandbox: fresh dynamic UID, empty root directory with ``/usr``
+and the release code read-only, no network, seccomp, cgroup memory and task
+limits. Inside, before any untrusted byte is parsed, the resource limits below
+are applied as a second layer:
 
-* resource limits: address space, CPU seconds, open files, no core dumps and a
-  file-size limit of zero (the process cannot create or grow files);
-* when started as root on Linux: own network namespace (``unshare --net``, set
-  up by the caller), ``PR_SET_NO_NEW_PRIVS`` and a switch to an unprivileged
-  user (default ``nobody``). If the switch fails, nothing is parsed.
+* address space, CPU seconds, open files, no core dumps and a file-size limit of
+  zero (the process cannot create or grow files).
 
-This is process isolation with reduced privileges, **not** a complete sandbox:
-there is no seccomp filter and no private filesystem view, so the parser can
-still read world-readable host files if a parser bug were exploited.
+ZIP and ISO are parsed in this process; 7z and RAR are listed by ``7z l -slt`` as
+a child process per archive, each with its own time, memory and output limit, so
+a hostile archive only affects itself. The legacy root path (``unshare --net``
+plus a switch to ``nobody``) is kept only for the stdin protocol of older callers.
 """
 
 from __future__ import annotations
@@ -26,10 +28,10 @@ import sys
 import time
 from typing import Any, Callable
 
-PARSER_ISOLATION_VERSION = 2
+PARSER_ISOLATION_VERSION = 3
 
 
-def _apply_limits(seconds: float, memory_mb: int, max_fd: int) -> list[str]:
+def _apply_limits(seconds: float, memory_mb: int, max_fd: int, address_space: bool = True) -> list[str]:
     applied: list[str] = []
     try:
         import resource
@@ -52,7 +54,7 @@ def _apply_limits(seconds: float, memory_mb: int, max_fd: int) -> list[str]:
     limit("RLIMIT_FSIZE", 0)
     limit("RLIMIT_CPU", max(1, int(seconds) + 2))
     limit("RLIMIT_NOFILE", max(32, max_fd + 16))
-    if sys.platform.startswith("linux"):
+    if address_space and sys.platform.startswith("linux"):
         limit("RLIMIT_AS", max(64, memory_mb) * 1024 * 1024)
     return applied
 
@@ -127,8 +129,122 @@ def _emit(message: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _seven_zip_limits(memory_mb: int, cpu_seconds: int) -> Callable[[], None]:
+    def apply() -> None:  # runs in the 7-Zip child before exec
+        import resource
+        for name, value in (("RLIMIT_CORE", 0), ("RLIMIT_FSIZE", 0), ("RLIMIT_CPU", cpu_seconds),
+                            ("RLIMIT_AS", memory_mb * 1024 * 1024)):
+            kind = getattr(resource, name, None)
+            if kind is not None and (name != "RLIMIT_AS" or sys.platform.startswith("linux")):
+                try:
+                    resource.setrlimit(kind, (value, value))
+                except (OSError, ValueError):
+                    pass
+    return apply
+
+
+def _descriptor_path(fd: int) -> str:
+    """Path through which the 7-Zip child re-reads exactly the inherited descriptor."""
+    return f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else f"/dev/fd/{fd}"
+
+
+def run_seven_zip(request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> None:
+    """List each 7z/RAR descriptor with its own 7-Zip child; one failure never hides the others."""
+    from .container_inventory import ContainerLimits, interpret_7zip_output
+    from .parser_sandbox import bounded_run, seven_zip_binary
+
+    limits = ContainerLimits(**request["limits"])
+    deadline = time.monotonic() + float(request["seconds"])
+    total = int(request.get("total_entries", 0))
+    binary = seven_zip_binary()
+    memory_mb = int(request.get("memory_mb", 512))
+    output_limit = int(request.get("output_limit_bytes", 16 * 1024 * 1024))
+    truncated = False
+    for item in request["items"]:
+        if truncated or time.monotonic() >= deadline or total >= limits.max_total_entries:
+            emit({"index": item["index"], "skipped": True})
+            truncated = True
+            continue
+        if binary is None:
+            emit({"index": item["index"], "status": "tool_unavailable", "encrypted": False, "truncated": False,
+                  "entries": [], "error": "7z/7zz ist nicht installiert"})
+            continue
+        fd = int(item["fd"])
+        remaining = max(0.05, deadline - time.monotonic())
+        try:
+            returncode, output, problem = bounded_run(
+                [binary, "l", "-slt", "-bd", "--", _descriptor_path(fd)], (fd,), remaining,
+                output_limit, _seven_zip_limits(memory_mb, max(1, int(remaining) + 1)))
+        except OSError as exc:
+            emit({"index": item["index"], "status": "parser_failed", "encrypted": False, "truncated": False,
+                  "entries": [], "error": f"7-Zip nicht startbar: {exc}"[:300]})
+            continue
+        if problem == "timeout":
+            indexed = {"status": "limit_reached", "encrypted": False, "truncated": True, "entries": [],
+                       "error": "Zeitlimit beim Lesen des Archivverzeichnisses erreicht"}
+        elif problem == "output_limit":
+            indexed = {"status": "parser_resource_limit", "encrypted": False, "truncated": True, "entries": [],
+                       "error": "Ausgabe des Parsers überschreitet die Grenze"}
+        elif returncode is not None and returncode < 0:
+            indexed = {"status": "parser_failed", "encrypted": False, "truncated": False, "entries": [],
+                       "error": f"7-Zip durch Signal {-returncode} beendet (Ressourcenlimit oder Absturz)"}
+        else:
+            indexed = interpret_7zip_output(int(returncode or 0), output.decode("utf-8", errors="replace"),
+                                            limits, total)
+        total += len(indexed.get("entries", []))
+        truncated = bool(indexed.get("truncated")) and indexed.get("status") == "limit_reached"
+        emit({"index": item["index"], **indexed})
+
+
+def main_socket() -> None:
+    """Protocol since Alpha 90: request and descriptors arrive on the socket at fd 0."""
+    import socket
+
+    try:
+        from .parser_sandbox import describe_process, receive_request
+
+        with socket.socket(fileno=os.dup(0)) as channel:
+            request, fds = receive_request(channel)
+        os.close(0)
+        os.open(os.devnull, os.O_RDONLY)  # fd 0 again, so 7-Zip never reads the socket
+        items = request.get("items", [])
+        if len(fds) != len(items):
+            raise ValueError("Anzahl der übergebenen Deskriptoren stimmt nicht")
+        for item, fd in zip(items, fds):
+            item["fd"] = fd
+        kind = request.get("kind")
+        if kind == "python":
+            load_parsers()
+        # 7-Zip children get their own address-space limit; the supervisor is bounded by the cgroup.
+        applied = _apply_limits(float(request["seconds"]), int(request.get("memory_mb", 512)), max(fds or [0]),
+                                address_space=kind != "7zip")
+        privileges = {"privileges": "unprivileged_caller" if os.geteuid() else "root", "uid": os.geteuid()}
+        if os.geteuid() == 0:
+            raise PermissionError("Parser darf nicht als root laufen")
+        _emit({"isolation": {"version": PARSER_ISOLATION_VERSION, "limits": applied, **privileges,
+                             "sandbox": request.get("sandbox", {}), "process": describe_process()}})
+        if kind == "python":
+            run(request, _emit)
+        elif kind == "7zip":
+            run_seven_zip(request, _emit)
+        else:
+            raise ValueError("unbekannter Parsertyp")
+        _emit({"done": True})
+    except Exception as exc:  # report, never crash silently
+        _emit({"fatal": f"{type(exc).__name__}: {exc}"[:300]})
+
+
 def main() -> None:
-    """Protocol (one JSON object per line): isolation, one line per archive, ``done``."""
+    """Socket protocol (Alpha 90) when fd 0 is a socket; otherwise the legacy protocol
+    (stdin JSON, inherited descriptors): isolation, one line per archive, ``done``."""
+    import stat as _stat
+    try:
+        socket_input = _stat.S_ISSOCK(os.fstat(0).st_mode)
+    except OSError:
+        socket_input = False
+    if socket_input or "--fd-socket" in sys.argv[1:]:
+        main_socket()
+        return
     try:
         request = json.loads(sys.stdin.read(1024 * 1024))
         fds = [int(item["fd"]) for item in request.get("items", [])]

@@ -160,6 +160,7 @@ Encrypted = -
         return subprocess.CompletedProcess(args, 0, output, "")
 
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr("forensic_triage.container_inventory.run_command", fake_run)
     catalog = index_containers(
         tmp_path, [{"path": "Ablage.7z", "extension": "7z"}], "001", LIMITS,
@@ -177,6 +178,7 @@ def test_password_protected_headers_are_marked_without_password_attempt(tmp_path
     (tmp_path / "Geheim.rar").write_bytes(b"container")
 
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr(
         "forensic_triage.container_inventory.run_command",
         lambda args, **kwargs: subprocess.CompletedProcess(
@@ -196,6 +198,7 @@ def test_password_protected_headers_are_marked_without_password_attempt(tmp_path
 def test_missing_rar_volume_is_marked_incomplete(tmp_path, monkeypatch) -> None:
     (tmp_path / "Teil.rar").write_bytes(b"container")
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr(
         "forensic_triage.container_inventory.run_command",
         lambda args, **kwargs: subprocess.CompletedProcess(args, 2, "", "Missing volume"),
@@ -217,6 +220,7 @@ Attributes = A
 Encrypted = -
 """
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr(
         "forensic_triage.container_inventory.run_command",
         lambda args, **kwargs: subprocess.CompletedProcess(args, 1, output, "Warnings: 1"),

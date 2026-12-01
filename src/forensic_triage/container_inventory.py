@@ -20,6 +20,7 @@ from .classifier import classify
 from .commands import run_command
 from .evidence_access import ACCESS_LAYER_VERSION, EvidenceAccessError, EvidenceRoot
 from .container_parser import PARSER_ISOLATION_VERSION
+from . import parser_sandbox
 
 
 SUPPORTED_CONTAINER_EXTENSIONS = {"zip": "zip", "iso": "iso", "7z": "7z", "rar": "rar"}
@@ -286,6 +287,11 @@ def _index_7zip_archive(
         }
 
     output = "\n".join(filter(None, [completed.stdout or "", completed.stderr or ""]))
+    return interpret_7zip_output(completed.returncode, output, limits, total)
+
+
+def interpret_7zip_output(returncode: int, output: str, limits: ContainerLimits, total: int) -> dict[str, Any]:
+    """Map ``7z l -slt`` output to a container record (used in- and outside the sandbox)."""
     lowered = output.casefold()
     if "enter password" in lowered or "wrong password" in lowered or "encrypted archive" in lowered:
         return {
@@ -297,7 +303,7 @@ def _index_7zip_archive(
             "status": "incomplete", "encrypted": False, "truncated": False,
             "entries": [], "error": "Archiv ist unvollständig oder ein Teilvolume fehlt",
         }
-    if completed.returncode not in {0, 1}:
+    if returncode not in {0, 1}:
         detail = next((line.strip() for line in output.splitlines() if line.strip()), "7z-Fehler")
         return {
             "status": "invalid_or_unsupported", "encrypted": False, "truncated": False,
@@ -311,10 +317,10 @@ def _index_7zip_archive(
     )
     parsed["status"] = (
         "limit_reached" if parsed["truncated"]
-        else "incomplete" if completed.returncode == 1
+        else "incomplete" if returncode == 1
         else "ok"
     )
-    if completed.returncode == 1:
+    if returncode == 1:
         parsed["error"] = "7z meldete eine Warnung; Verzeichnis möglicherweise unvollständig"
     return parsed
 
@@ -345,58 +351,35 @@ def index_opened_python_container(fd: int, container_format: str, limits: Contai
                 "entries": [], "error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def _seven_zip_in_process() -> bool:
+    """7-Zip runs as a plain child process only when the scan worker itself is unprivileged."""
+    return parser_sandbox.mode() == "unprivileged"
+
+
 def _parser_command() -> list[str]:
-    command = [sys.executable, "-m", "forensic_triage.container_parser"]
-    unshare = shutil.which("unshare")
-    if sys.platform.startswith("linux") and unshare and os.geteuid() == 0:
-        command = [unshare, "--net", "--", *command]
-    return command
+    """Command of the parser process; inside the sandbox it runs as a dynamic, unprivileged user."""
+    return [str(parser_sandbox.code_locations()["interpreter"]), "-m", "forensic_triage.container_parser"]
 
 
 def _spawn_parser(items: list[tuple[int, int, str]], limits: ContainerLimits, seconds: float,
-                  total: int) -> tuple[list[dict[str, Any]], bool, str]:
+                  total: int, kind: str = "python") -> tuple[list[dict[str, Any]], bool, str]:
     """Run one parser process; return its protocol lines, a timeout flag and a start error."""
     request = {
-        "items": [{"index": index, "fd": fd, "format": fmt} for index, fd, fmt in items],
+        "kind": kind,
+        "items": [{"index": index, "format": fmt} for index, _fd, fmt in items],
         "seconds": seconds, "total_entries": total, "memory_mb": _parser_memory_mb(),
-        "user": os.environ.get("FORENSIC_TRIAGE_PARSER_USER", "nobody"),
         "limits": {"seconds": limits.seconds, "max_containers": limits.max_containers,
                    "max_entries_per_container": limits.max_entries_per_container,
                    "max_total_entries": limits.max_total_entries},
     }
-    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
-                   "PYTHONDONTWRITEBYTECODE": "1",
-                   # Import exactly the code base of this worker (installed package or source tree).
-                   "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
-    try:
-        process = subprocess.Popen(
-            _parser_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, errors="replace", pass_fds=tuple(fd for _index, fd, _fmt in items), cwd="/",
-            env=environment, start_new_session=True,
-        )
-    except OSError as exc:
-        return [], False, f"Parserprozess nicht startbar: {exc}"[:300]
-    timed_out = False
-    try:
-        stdout, _ = process.communicate(json.dumps(request), timeout=seconds + 2.0)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        process.kill()
-        stdout, _ = process.communicate()  # results already written stay usable
-    messages: list[dict[str, Any]] = []
-    for line in (stdout or "")[: 64 * 1024 * 1024].splitlines():
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(message, dict):
-            messages.append(message)
-    return messages, timed_out, ""
+    return parser_sandbox.run(kind, request, [fd for _index, fd, _fmt in items], seconds,
+                              _parser_memory_mb(), command=_parser_command())
 
 
 def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimits,
-                       seconds: float, total: int) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
-    """Index ZIP/ISO descriptors in separate, restricted parser processes.
+                       seconds: float, total: int, kind: str = "python") -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """Index archive descriptors in separate, restricted parser processes (``python``: ZIP/ISO,
+    ``7zip``: 7z/RAR through 7-Zip).
 
     If a process dies on one archive, only that archive is marked as failed and
     a new process continues with the remaining ones within the same time budget.
@@ -412,7 +395,7 @@ def _run_python_parser(items: list[tuple[int, int, str]], limits: ContainerLimit
                 results[index] = {"index": index, "skipped": True}
             break
         entries = sum(len(item.get("entries", [])) for item in results.values())
-        messages, timed_out, start_error = _spawn_parser(pending, limits, remaining, total + entries)
+        messages, timed_out, start_error = _spawn_parser(pending, limits, remaining, total + entries, kind)
         started = next((m["isolation"] for m in messages if "isolation" in m), None)
         if started is None:
             fatal = next((m["fatal"] for m in messages if "fatal" in m), "")
@@ -451,9 +434,11 @@ def index_containers(
 
     Every container is opened through :class:`EvidenceRoot`: only regular files
     on the verified mount, never through a symlink, never outside the medium.
-    ZIP/ISO are parsed in a separate restricted process; 7z/RAR listings run
-    the external 7-Zip tool on the inherited descriptor (still privileged as
-    the scan worker, see docs/security-architecture.md).
+    ZIP/ISO are parsed and 7z/RAR are listed in separate parser processes. A root
+    scan worker starts them only in the unprivileged systemd sandbox of
+    :mod:`parser_sandbox`; if that is unavailable the archives are reported as
+    ``parser_unavailable`` instead of being parsed as root
+    (see docs/security-architecture.md).
     """
     selected_limits = limits or ContainerLimits.from_environment()
     result = empty_catalog()
@@ -508,16 +493,32 @@ def index_containers(
                         records[index].update({key: value for key, value in outcome.items() if key != "index"})
             total = sum(len(records[index].get("entries", [])) for index, _fd, _fmt in python_items)
             stop = any(records[index].get("truncated") for index, _fd, _fmt in python_items)
-            for index, handle, fmt in opened:
-                if fmt in {"zip", "iso"}:
-                    continue
+            seven_items = [(index, handle.fd, fmt) for index, handle, fmt in opened if fmt not in {"zip", "iso"}]
+            seven_isolation: dict[str, Any] = {"started": False}
+            if seven_items and not _seven_zip_in_process() and not stop:
+                # Root scan worker: 7-Zip only inside the sandbox, never with the worker's privileges.
+                parsed, seven_isolation = _run_python_parser(
+                    seven_items, selected_limits, max(0.05, deadline - time.monotonic()), total, kind="7zip",
+                )
+                for index, _fd, _fmt in seven_items:
+                    outcome = parsed.get(index)
+                    if outcome is None:
+                        records[index].update(status="parser_failed", error="Parserprozess ohne Ergebnis")
+                    elif outcome.get("skipped"):
+                        records[index].update(status="limit_reached", truncated=True,
+                                              error="Containerlimit vor diesem Archiv erreicht")
+                    else:
+                        records[index].update({key: value for key, value in outcome.items() if key != "index"})
+                seven_items = []
+            for index, _fd, _fmt in seven_items:
+                # The caller itself is unprivileged (development, tests): list in a bounded child process.
                 if stop or time.monotonic() >= deadline or total >= selected_limits.max_total_entries:
                     records[index].update(status="limit_reached", truncated=True,
                                           error="Containerlimit vor diesem Archiv erreicht")
                     stop = True
                     continue
                 try:
-                    indexed = _index_7zip_archive(handle.fd, selected_limits, deadline, total)
+                    indexed = _index_7zip_archive(_fd, selected_limits, deadline, total)
                 except Exception as exc:  # one archive must not abort the others or the partition
                     indexed = {"status": "parser_failed", "entries": [], "truncated": False,
                                "error": f"{type(exc).__name__}: {exc}"[:300]}
@@ -546,7 +547,10 @@ def index_containers(
         "descriptor_based_open": True,
         "parser_isolation_version": PARSER_ISOLATION_VERSION,
         "python_parser": {key: value for key, value in isolation.items() if key != "error"} if python_items else {"started": False},
-        "external_7zip_privileged": any(fmt not in {"zip", "iso"} for _i, _h, fmt in opened),
+        "seven_zip_parser": {key: value for key, value in seven_isolation.items() if key != "error"}
+        if any(fmt not in {"zip", "iso"} for _i, _h, fmt in opened) else {"started": False},
+        # Since Alpha 90 7-Zip never runs with the scan worker's root privileges.
+        "external_7zip_privileged": False,
     }
     result["policy"] = {
         "formats": ["zip", "iso", "7z", "rar"],
@@ -585,6 +589,9 @@ def merge_catalogs(catalogs: Iterable[dict[str, Any]]) -> dict[str, Any]:
         merged["access_denied"] = access_denied
         merged["security"] = {**securities[0],
                               "external_7zip_privileged": any(s.get("external_7zip_privileged") for s in securities),
+                              "seven_zip_parser": next((s["seven_zip_parser"] for s in securities
+                                                        if s.get("seven_zip_parser", {}).get("started")),
+                                                       securities[0].get("seven_zip_parser", {"started": False})),
                               "python_parser": next((s["python_parser"] for s in securities
                                                      if s.get("python_parser", {}).get("started")),
                                                     securities[0].get("python_parser"))}

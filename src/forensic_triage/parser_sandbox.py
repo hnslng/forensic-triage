@@ -1,0 +1,360 @@
+"""Start archive parsers in a transient, unprivileged systemd sandbox (Alpha 90).
+
+Why systemd-run: the Alpha 90 feasibility probes on Debian 13 (kernel 6.12, systemd 257)
+showed that
+
+* an unprivileged process cannot re-open ``/proc/self/fd/N`` of an evidence file it may
+  not read (ext4 ``0600`` of a foreign owner; FAT/exFAT under the service umask ``0027``),
+  and 7-Zip cannot list an archive from standard input. 7-Zip therefore needs exactly
+  ``CAP_DAC_READ_SEARCH`` – nothing else – to open the descriptor it was handed;
+* ``TemporaryFileSystem=/`` is accepted for transient units but has no effect, while an
+  empty ``RootDirectory=`` with explicit read-only binds hides the host completely;
+* ``RestrictAddressFamilies=none`` cannot be set through D-Bus, ``AF_UNIX`` is used
+  instead; name resolution through systemd-resolved is impossible because ``/run`` is
+  empty inside the sandbox.
+
+Every parser run gets a fresh dynamic UID, an empty root with ``/usr`` and the release
+code read-only, no network namespace access, a seccomp filter that also forbids
+``open_by_handle_at``/``name_to_handle_at`` (otherwise ``CAP_DAC_READ_SEARCH`` would allow
+opening arbitrary files by handle), cgroup memory and task limits and a hard runtime.
+
+The archive descriptors are opened by the scan worker through ``EvidenceRoot`` and sent
+over a Unix socket (``SCM_RIGHTS``); the sandbox never receives a path on the medium.
+If the sandbox cannot be started, nothing is parsed – there is no root fallback.
+"""
+
+from __future__ import annotations
+
+import array
+import itertools
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+SANDBOX_VERSION = 3
+SANDBOX_ROOT = Path(os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX_ROOT", "/run/forensic-triage-parser-root"))
+SYSTEMD_RUN_CANDIDATES = ("/usr/bin/systemd-run", "/bin/systemd-run")
+SYSTEMCTL_CANDIDATES = ("/usr/bin/systemctl", "/bin/systemctl")
+MAX_REQUEST_BYTES = 256 * 1024
+MAX_PROTOCOL_BYTES = 64 * 1024 * 1024
+_counter = itertools.count(1)
+
+# Properties shared by every parser unit. Each one was checked on systemd 257 (Debian 13).
+BASE_PROPERTIES = (
+    "DynamicUser=yes",
+    "NoNewPrivileges=yes",
+    "PrivateNetwork=yes",
+    "RestrictAddressFamilies=AF_UNIX",
+    "IPAddressDeny=any",
+    "MountAPIVFS=yes",
+    "PrivateDevices=yes",
+    "PrivateTmp=yes",
+    "ProtectProc=invisible",
+    "ProcSubset=pid",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "RestrictNamespaces=yes",
+    "RestrictRealtime=yes",
+    "RestrictSUIDSGID=yes",
+    "LockPersonality=yes",
+    "MemoryDenyWriteExecute=yes",
+    "RemoveIPC=yes",
+    "UMask=0077",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~open_by_handle_at name_to_handle_at @mount @privileged @debug @module @raw-io @reboot @swap",
+    "SystemCallErrorNumber=EPERM",
+    "MemorySwapMax=0",
+    "LimitCORE=0",
+    "LimitFSIZE=0",
+    "KeyringMode=private",
+)
+
+
+class SandboxUnavailable(RuntimeError):
+    """The isolated parser cannot run here; the caller must refuse, never fall back to root."""
+
+
+def _first_executable(candidates: tuple[str, ...]) -> str | None:
+    return next((path for path in candidates if os.access(path, os.X_OK)), None)
+
+
+def mode() -> str:
+    """``systemd`` (root on a systemd host), ``unprivileged`` (caller already unprivileged)
+    or ``unavailable`` (root without systemd: archives are not parsed)."""
+    if not sys.platform.startswith("linux") or os.geteuid() != 0:
+        return "unprivileged"
+    if os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX") == "disabled-for-test":
+        return "unavailable"
+    if _first_executable(SYSTEMD_RUN_CANDIDATES) and Path("/run/systemd/system").is_dir():
+        return "systemd"
+    return "unavailable"
+
+
+def code_locations() -> dict[str, Path]:
+    """Real (symlink-free) locations of the interpreter environment and of this package."""
+    package_parent = Path(__file__).resolve().parent.parent
+    prefix = Path(sys.prefix).resolve()
+    base_prefix = Path(sys.base_prefix).resolve()
+    interpreter = prefix / "bin" / Path(sys.executable).name
+    if not interpreter.exists():
+        interpreter = prefix / "bin" / "python3"
+    return {"code": package_parent, "prefix": prefix, "base_prefix": base_prefix, "interpreter": interpreter}
+
+
+def _world_readable(path: Path) -> bool:
+    """True when the dynamic sandbox user could traverse to and read *path* without capabilities."""
+    current = Path("/")
+    for part in path.parts[1:]:
+        current = current / part
+        try:
+            info = current.stat()
+        except OSError:
+            return False
+        if stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o001:
+            return False
+    return True
+
+
+def _prepare_root() -> None:
+    """Empty, root-owned directory used as the sandbox root (on tmpfs below /run)."""
+    try:
+        SANDBOX_ROOT.mkdir(mode=0o755, exist_ok=True)
+    except OSError as exc:
+        raise SandboxUnavailable(f"Sandbox-Wurzel nicht anlegbar: {exc}") from exc
+    info = os.lstat(SANDBOX_ROOT)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise SandboxUnavailable("Sandbox-Wurzel hat unsichere Eigentümer oder Rechte")
+
+
+def unit_properties(kind: str, memory_mb: int, runtime_seconds: float, descriptors: int,
+                    locations: dict[str, Path]) -> tuple[list[str], list[str]]:
+    """systemd properties for one parser run and the capabilities it receives."""
+    capabilities: list[str] = []
+    if kind == "7zip":
+        # Measured necessity: 7-Zip re-opens /proc/self/fd/N, which checks file permissions.
+        capabilities.append("CAP_DAC_READ_SEARCH")
+    elif not (_world_readable(locations["code"]) and _world_readable(locations["prefix"])):
+        # Release or test copy readable by root only (lesson N2/N18): the parser may read
+        # its own code, nothing else is visible inside the sandbox.
+        capabilities.append("CAP_DAC_READ_SEARCH")
+    properties = list(BASE_PROPERTIES)
+    properties += [
+        f"RootDirectory={SANDBOX_ROOT}",
+        "BindReadOnlyPaths=/usr",
+        "BindReadOnlyPaths=/usr/bin:/bin",
+        "BindReadOnlyPaths=/usr/lib:/lib",
+        "BindReadOnlyPaths=-/usr/lib64:/lib64",
+        f"MemoryMax={int(memory_mb) + 64}M",
+        f"TasksMax={32 if kind == '7zip' else 8}",
+        f"RuntimeMaxSec={max(2, int(runtime_seconds) + 3)}",
+        f"LimitNOFILE={max(64, descriptors + 32)}",
+        f"LimitCPU={max(2, int(runtime_seconds) + 2)}",
+        "CapabilityBoundingSet=" + " ".join(capabilities),
+        "AmbientCapabilities=" + " ".join(capabilities),
+    ]
+    for key in ("base_prefix", "prefix", "code"):
+        path = locations[key]
+        if path != Path("/usr") and not str(path).startswith("/usr/"):
+            properties.append(f"BindReadOnlyPaths={path}")
+    return properties, capabilities
+
+
+def _send_request(sock: socket.socket, request: dict[str, Any], fds: list[int]) -> None:
+    payload = json.dumps(request, ensure_ascii=True).encode()
+    if len(payload) > MAX_REQUEST_BYTES or len(fds) > 200:
+        raise SandboxUnavailable("Parserauftrag zu groß")
+    header = len(payload).to_bytes(4, "big")
+    sock.sendmsg([header + payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else [])
+    sock.shutdown(socket.SHUT_WR)
+
+
+def receive_request(sock: socket.socket) -> tuple[dict[str, Any], list[int]]:
+    """Sandbox side: read the request and the descriptors that came with it."""
+    fds = array.array("i")
+    data, ancillary, _flags, _address = sock.recvmsg(MAX_REQUEST_BYTES + 4, socket.CMSG_SPACE(200 * fds.itemsize))
+    for level, kind, payload in ancillary:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(payload[: len(payload) - (len(payload) % fds.itemsize)])
+    while len(data) < 4 or len(data) < 4 + int.from_bytes(data[:4], "big"):
+        chunk = sock.recv(MAX_REQUEST_BYTES)
+        if not chunk:
+            break
+        data += chunk
+    size = int.from_bytes(data[:4], "big")
+    if size > MAX_REQUEST_BYTES or len(data) < 4 + size:
+        raise ValueError("unvollständiger Parserauftrag")
+    return json.loads(data[4:4 + size]), list(fds)
+
+
+def _parse_lines(stdout: bytes) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for line in stdout[:MAX_PROTOCOL_BYTES].decode("utf-8", errors="replace").splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict):
+            messages.append(message)
+    return messages
+
+
+def _stop_unit(unit: str) -> None:
+    systemctl = _first_executable(SYSTEMCTL_CANDIDATES)
+    if systemctl:
+        subprocess.run([systemctl, "kill", "--signal=SIGKILL", unit], capture_output=True, timeout=5, check=False)
+        subprocess.run([systemctl, "stop", unit], capture_output=True, timeout=10, check=False)
+
+
+def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
+        memory_mb: int, command: list[str] | None = None) -> tuple[list[dict[str, Any]], bool, str]:
+    """Run one parser process for *fds*; return protocol messages, timeout flag, start error."""
+    if kind not in {"python", "7zip"}:
+        raise ValueError("unbekannter Parsertyp")
+    current = mode()
+    if current == "unavailable":
+        return [], False, ("Parser-Sandbox (systemd) nicht verfügbar; Archive werden nicht mit "
+                           "Root-Rechten analysiert")
+    locations = code_locations()
+    environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
+                   "PYTHONPATH": str(locations["code"])}
+    parser_command = list(command or [str(locations["interpreter"]), "-m", "forensic_triage.container_parser"])
+    parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    unit = f"triagebox-parser-{kind}-{os.getpid()}-{next(_counter)}"
+    try:
+        if current == "systemd":
+            _prepare_root()
+            properties, capabilities = unit_properties(kind, memory_mb, seconds, len(fds), locations)
+            request = {**request, "sandbox": {"kind": "systemd", "unit": unit, "version": SANDBOX_VERSION,
+                                              "granted_capabilities": capabilities}}
+            launcher = [_first_executable(SYSTEMD_RUN_CANDIDATES) or "systemd-run", "--quiet", "--pipe", "--wait",
+                       "--collect", "--service-type=exec", f"--unit={unit}", "--description=TRIAGE//BOX Archivparser"]
+            for name, value in environment.items():
+                launcher.append(f"--setenv={name}={value}")
+            for item in properties:
+                launcher += ["-p", item]
+            launcher += ["--", *parser_command]
+            popen_env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
+        else:
+            request = {**request, "sandbox": {"kind": "none", "reason": "Aufrufer ist bereits unprivilegiert",
+                                              "version": SANDBOX_VERSION, "granted_capabilities": []}}
+            launcher = parser_command
+            popen_env = environment
+        try:
+            process = subprocess.Popen(launcher, stdin=child, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       cwd="/", env=popen_env, start_new_session=True)
+        except OSError as exc:
+            return [], False, f"Parserprozess nicht startbar: {exc}"[:300]
+        finally:
+            child.close()
+        try:
+            _send_request(parent, request, fds)
+        except (OSError, SandboxUnavailable) as exc:
+            process.kill()
+            process.communicate()
+            if current == "systemd":
+                _stop_unit(unit)
+            return [], False, f"Sichere Übergabe der Archive fehlgeschlagen: {exc}"[:300]
+        timed_out = False
+        try:
+            stdout, stderr = process.communicate(timeout=seconds + 3.0)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            process.kill()
+            if current == "systemd":
+                _stop_unit(unit)
+            stdout, stderr = process.communicate()
+        messages = _parse_lines(stdout or b"")
+        if not messages and process.returncode not in (0, None) and not timed_out:
+            detail = (stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
+            reason = detail[-1] if detail else f"Rückgabewert {process.returncode}"
+            return [], False, f"Parser-Sandbox ohne Ergebnis beendet: {reason}"[:300]
+        return messages, timed_out, ""
+    except SandboxUnavailable as exc:
+        return [], False, str(exc)[:300]
+    finally:
+        parent.close()
+
+
+def describe_process() -> dict[str, Any]:
+    """Evidence about the running parser process, reported in every catalog."""
+    details: dict[str, Any] = {"uid": os.getuid(), "euid": os.geteuid(), "gid": os.getgid(),
+                               "groups": os.getgroups()}
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            key, _sep, value = line.partition(":")
+            if key in {"CapEff", "CapPrm", "CapBnd", "CapAmb", "NoNewPrivs", "Seccomp"}:
+                details[key] = value.strip()
+    except OSError:
+        pass
+    try:
+        details["visible_root"] = sorted(os.listdir("/"))[:30]
+    except OSError:
+        pass
+    try:
+        details["network_interfaces"] = [name for _index, name in socket.if_nameindex()]
+    except OSError:
+        details["network_interfaces"] = []
+    return details
+
+
+def seven_zip_binary() -> str | None:
+    return shutil.which("7zz", path="/usr/bin:/bin") or shutil.which("7z", path="/usr/bin:/bin")
+
+
+def bounded_run(command: list[str], pass_fds: tuple[int, ...], timeout: float, output_limit: int,
+                preexec: Any = None) -> tuple[int | None, bytes, str]:
+    """Run *command*; return (returncode, output, problem) with output and time bounded."""
+    import selectors
+
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               pass_fds=pass_fds, cwd="/", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                               preexec_fn=preexec, start_new_session=True)
+    selector = selectors.DefaultSelector()
+    assert process.stdout is not None
+    selector.register(process.stdout, selectors.EVENT_READ)
+    chunks: list[bytes] = []
+    size = 0
+    problem = ""
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                problem = "timeout"
+                break
+            if not selector.select(remaining):
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > output_limit:
+                problem = "output_limit"
+                break
+            chunks.append(chunk)
+    finally:
+        selector.close()
+        if problem:
+            try:
+                os.killpg(process.pid, 9)
+            except ProcessLookupError:
+                pass
+        process.stdout.close()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    return (None if problem else process.returncode), b"".join(chunks), problem

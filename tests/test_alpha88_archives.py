@@ -112,6 +112,7 @@ def test_external_listing_failure_stays_local(tmp_path, monkeypatch):
     (tmp_path / "kaputt.7z").write_bytes(b"x")
     make_zip(tmp_path / "a.zip", "x.txt")
     monkeypatch.setattr(ci, "_index_7zip_archive", lambda *_a: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(ci, "_seven_zip_in_process", lambda: True)
     catalog = index(tmp_path, ["a.zip", "kaputt.7z"])
     assert {c["path"]: c["status"] for c in catalog["containers"]} == {"a.zip": "ok", "kaputt.7z": "parser_failed"}
 

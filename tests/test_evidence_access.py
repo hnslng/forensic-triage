@@ -182,6 +182,7 @@ def test_container_index_never_contains_outside_content_for_any_format(layout, m
         (medium / f"link.{extension}").symlink_to(outside / f"secret.{extension}")
     calls = []
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr("forensic_triage.container_inventory.run_command",
                         lambda args, **kwargs: calls.append(args) or pytest.fail("7z ran on a symlink"))
     files = [{"path": f"link.{ext}", "extension": ext} for ext in ("zip", "iso", "7z", "rar")]
@@ -212,6 +213,7 @@ def test_7zip_receives_only_the_verified_descriptor(layout, monkeypatch):
         return subprocess.CompletedProcess(args, 0, "----------\nPath = a.txt\nSize = 1\n", "")
 
     monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_binary", lambda: "/usr/bin/7z")
+    monkeypatch.setattr("forensic_triage.container_inventory._seven_zip_in_process", lambda: True)
     monkeypatch.setattr("forensic_triage.container_inventory.run_command", fake_run)
     catalog = index_containers(medium, [{"path": "echt.7z", "extension": "7z"}], "001", LIMITS)
     assert catalog["containers"][0]["entries"][0]["path"] == "a.txt"
@@ -224,7 +226,7 @@ def test_python_parsers_run_in_separate_limited_process(layout):
     medium, _ = layout
     catalog = index_containers(medium, [{"path": "ordner/innen.zip", "extension": "zip"}], "001", LIMITS)
     parser = catalog["security"]["python_parser"]
-    assert parser["started"] is True and parser["version"] == 2
+    assert parser["started"] is True and parser["version"] == 3
     assert "RLIMIT_FSIZE" in parser["limits"] and "RLIMIT_CORE" in parser["limits"]
     assert parser["privileges"] in {"unprivileged_caller", "dropped"}
 
