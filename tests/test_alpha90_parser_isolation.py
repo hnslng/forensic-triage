@@ -29,6 +29,32 @@ def make_zip(path: Path, count: int = 1, prefix: str = "Datei") -> None:
             archive.writestr(f"{prefix}{index}.txt", "x")
 
 
+def make_rar5(path: Path, files: dict[str, bytes]) -> None:
+    """Minimal RAR 5.0 archive with stored files (synthetic; no RAR tool needed)."""
+    import zlib
+
+    def vint(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            b, n = n & 0x7F, n >> 7
+            out.append(b | (0x80 if n else 0))
+            if not n:
+                return bytes(out)
+
+    def header(body: bytes) -> bytes:
+        size = vint(len(body))
+        return zlib.crc32(size + body).to_bytes(4, "little") + size + body
+
+    parts = [b"Rar!\x1a\x07\x01\x00", header(vint(1) + vint(0) + vint(0))]
+    for name, data in files.items():
+        encoded = name.encode()
+        parts.append(header(vint(2) + vint(2) + vint(len(data)) + vint(4) + vint(len(data)) + vint(0x20)
+                            + zlib.crc32(data).to_bytes(4, "little") + vint(0) + vint(1)
+                            + vint(len(encoded)) + encoded) + data)
+    parts.append(header(vint(5) + vint(0) + vint(0)))
+    path.write_bytes(b"".join(parts))
+
+
 def index(folder: Path, names: list[str], limits: ci.ContainerLimits = LIMITS) -> dict:
     files = [{"path": name, "extension": name.rsplit(".", 1)[1]} for name in names]
     return ci.index_containers(folder, files, "001", limits)
@@ -208,6 +234,17 @@ def test_real_7zip_lists_a_root_only_archive_of_a_foreign_owner_without_root(tmp
         assert catalog["security"]["external_7zip_privileged"] is False
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.mark.skipif(ps.seven_zip_binary() is None and shutil.which("7zz") is None, reason="7-Zip nicht installiert")
+def test_rar5_directory_is_listed_without_extraction(tmp_path):
+    make_rar5(tmp_path / "ablage.rar", {"Rechnung.txt": b"hallo", "ordner/Bitcoin-wallet.dat": b"x"})
+    catalog = index(tmp_path, ["ablage.rar"])
+    record = catalog["containers"][0]
+    assert record["status"] == "ok", record
+    assert {e["path"] for e in record["entries"]} == {"Rechnung.txt", "ordner/Bitcoin-wallet.dat"}
+    if ps.mode() == "systemd":
+        assert catalog["security"]["seven_zip_parser"]["process"]["uid"] != 0
 
 
 @root_sandbox
