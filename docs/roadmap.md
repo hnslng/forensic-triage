@@ -1,8 +1,8 @@
 # Roadmap und nächste Schritte
 
-Dokumentationsstand: 1. Dezember 2026 · veröffentlicht: `v0.2.0-alpha.89` · Release-Kandidat: `v0.2.0-alpha.90`.
+Dokumentationsstand: 16. Dezember 2026 · veröffentlicht: `v0.2.0-alpha.90`.
 
-## Nach Alpha 90 (Release-Kandidat)
+## Nach Alpha 90
 
 1. **Alpha 91: Privilegientrennung** – unprivilegierter Webdienst, socket-aktivierter privilegierter Gerätehelfer mit fester Befehlsliste, Daten- und Konfigurationsverzeichnisse dem Web-Benutzer übertragen; ausgeliefert als erste Systemmigration über den Updater der Generation 2. Entwurf: Abschlussbericht Alpha 90.
 2. Pi-Abnahme der Parser-Sandbox (ARM64, systemd 252, Speicherbedarf zusätzlicher Prozesse).

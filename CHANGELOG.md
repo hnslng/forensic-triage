@@ -2,7 +2,7 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
-## [0.2.0-alpha.90] – unveröffentlicht (Release-Kandidat)
+## [0.2.0-alpha.90] – 2026-12-16
 
 Brückenrelease: Systemmigrationen über die normalen Online- und Offline-Updates und Archivparser ohne root-Rechte. Eine Neuinstallation ist nicht nötig. Einzelheiten: `docs/system-migrations.md`, `docs/security-architecture.md`.
 

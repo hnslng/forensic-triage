@@ -202,10 +202,10 @@ Vor realem Betrieb muss das Fallarchiv auf verschlüsseltem, zugriffsgeschützte
 
 ## Projektstatus
 
-- Paketversion: `0.2.0a89`; veröffentlichter Release: `v0.2.0-alpha.89` (softwareseitig in einer Linux-VM abgenommen)
-- aktueller Nachweis: [Alpha-89-Prüfprotokoll](docs/validation-2026-11-30-alpha89.md) (Linux-VM), [Inventararchitektur](docs/inventory-architecture.md); Pi-Installation und Hardwareabnahme stehen aus. Vorher: [Alpha-88-Prüfprotokoll](docs/validation-2026-11-29-alpha88.md), [Alpha-87-Prüfprotokoll](docs/validation-2026-11-28-alpha87.md), [Alpha-86-Prüfprotokoll](docs/validation-2026-11-01-alpha86.md). [Zeitraum-/Stichwortauswertung](docs/metadata-evaluations.md), [Scanqualität und Entscheidungen](docs/scan-quality.md).
+- Paketversion: `0.2.0a90`; veröffentlichter Release: `v0.2.0-alpha.90` (softwareseitig in einer Linux-VM abgenommen)
+- aktueller Nachweis: [Alpha-90-Prüfprotokoll](docs/validation-2026-12-02-alpha90.md) (Linux-VM), [Systemmigrationen und signierte Updates](docs/system-migrations.md), [Sicherheitsarchitektur](docs/security-architecture.md); Pi-Installation und Hardwareabnahme stehen aus. Vorher: [Alpha-89-Prüfprotokoll](docs/validation-2026-11-30-alpha89.md), [Alpha-88-Prüfprotokoll](docs/validation-2026-11-29-alpha88.md). [Zeitraum-/Stichwortauswertung](docs/metadata-evaluations.md), [Scanqualität und Entscheidungen](docs/scan-quality.md).
 - offene Arbeiten: [vollständige Gegenprüfung K1–K5/W1–W9 mit priorisierten To-dos](docs/AUDIT_ALPHA84_TODOS.md)
-- automatisierte Tests: siehe [Alpha-89-Prüfnachweis](docs/validation-2026-11-30-alpha89.md). Pi-Hardware und native Safari-Eingabe bleiben gesonderte Abnahmen.
+- automatisierte Tests: siehe [Alpha-90-Prüfnachweis](docs/validation-2026-12-02-alpha90.md). Pi-Hardware und native Safari-Eingabe bleiben gesonderte Abnahmen.
 - dokumentierter Sollvergleich: SanDisk/exFAT im beschriebenen VM-Test vom 26. August 2026
 - praktisch in Betrieb: Raspberry Pi 3B+, Hotspot/LAN, portfreie Adresse, USB-Sichtungen und bewusste Updates; drei reale USB-Sticks wurden bereits ausprobiert
 - offen: reale Android-/Samsung-Abnahme, erneuter iPhone-Zeitvergleich der neuen App-only-Version, vollständiger Probeeinsatz, systematische Parallel-/Störungstests, Datenwiederherstellung, Schutzkonzept und formale Freigabe

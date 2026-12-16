@@ -2,16 +2,9 @@
 
 Seit `v0.2.0-alpha.45` kann TRIAGE//BOX ein freigegebenes Anwendungspaket über den eigenen WLAN-Hotspot erhalten. Der Raspberry Pi benötigt dabei keinen Internetzugang. Das Verfahren ergänzt den Git-basierten Online-Updater; es installiert weiterhin niemals automatisch.
 
-## Aktuelles Paket: Alpha 84
+## Aktuelles Paket: Alpha 90 (Zwischenupdate – dauerhaft aufbewahren)
 
-Stand: 22. Oktober 2026. `triagebox-v0.2.0-alpha.84.tbu` enthält die Stickwechsel-Korrektur aus Alpha 83 und die Lesefehler-Behandlung aus Alpha 84. Lesbare Teilinventare bleiben bei einzelnen Metadatenfehlern erhalten; unvollständige oder fehlgeschlagene Sichtungen erhalten Warnungen. Details und Paketnachweis: [Alpha-84-Prüfnachweis](validation-2026-10-22-alpha84.md).
-
-- Release-Commit: `c171badef3dfc2ffd242313f9c9f11c1406ccf37`
-- Größe: 446089 Bytes
-- SHA-256: `51bde7045bc2d95178e44638d809dcfa49d4f7f380e1061bebe8f562d802c61b`
-- Lokal geprüft: Signatur, Dateiprüfsummen, getrennte Vorbereitung und unveränderte Abhängigkeiten gegenüber Alpha 83. Keine bestätigte Alpha-84-Installation auf dem Pi.
-
-Nach Installation zuerst die angezeigte Version prüfen und den betroffenen Teststick erneut sichten. Alte, bereits verworfene Dateilisten werden nicht wiederhergestellt. Historische Scanunterlagen bleiben unverändert; gespeicherte Partitionsfehler werden beim Anzeigen berücksichtigt. Ein Ergebnis mit 0 Dateien und Lesefehlern ist kein Nachweis eines leeren Mediums.
+`triagebox-v0.2.0-alpha.90.tbu` liegt als Anhang am [GitHub-Release v0.2.0-alpha.90](https://github.com/hnslng/forensic-triage/releases/tag/v0.2.0-alpha.90); Größe und SHA-256 stehen in den Release-Notizen. Das Paket ist signiert und wird von jedem Gerät ab Alpha 85 angenommen. **Es bleibt dauerhaft verfügbar:** Geräte mit älterem Updater brauchen es als Zwischenupdate, bevor sie eine spätere Version installieren können, die Updater-Generation 2 voraussetzt. Prüfprotokoll: [Alpha 90](validation-2026-12-02-alpha90.md). Keine bestätigte Installation auf dem Pi.
 
 ## Bedienablauf
 
