@@ -90,13 +90,23 @@ def _first_executable(candidates: tuple[str, ...]) -> str | None:
     return next((path for path in candidates if os.access(path, os.X_OK)), None)
 
 
+# Explicit, test-only switch: lets the unit tests (unprivileged, often on macOS) run the
+# parser as a plain child process. The web service refuses to start with it (web.main).
+UNSANDBOXED_TEST_SWITCH = "unsandboxed-test-only"
+
+
 def mode() -> str:
-    """``systemd`` (root on a systemd host), ``unprivileged`` (caller already unprivileged)
-    or ``unavailable`` (root without systemd: archives are not parsed)."""
-    if not sys.platform.startswith("linux") or os.geteuid() != 0:
-        return "unprivileged"
-    if os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX") == "disabled-for-test":
+    """``systemd`` (root on a systemd host: isolated transient unit), ``unprivileged`` (only with
+    the explicit test switch) or ``unavailable`` (archives are not parsed).
+
+    Alpha 91: an unprivileged caller is no longer assumed to be safe. Without root there is no
+    way to start the sandbox here, so parsing is refused instead of running unprotected (in
+    Alpha 92 the request goes to the root helper)."""
+    switch = os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX", "")
+    if switch == "disabled-for-test":
         return "unavailable"
+    if not sys.platform.startswith("linux") or os.geteuid() != 0:
+        return "unprivileged" if switch == UNSANDBOXED_TEST_SWITCH and os.geteuid() != 0 else "unavailable"
     if _first_executable(SYSTEMD_RUN_CANDIDATES) and Path("/run/systemd/system").is_dir():
         return "systemd"
     return "unavailable"
@@ -238,8 +248,8 @@ def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
         raise ValueError("unbekannter Parsertyp")
     current = mode()
     if current == "unavailable":
-        return [], False, ("Parser-Sandbox (systemd) nicht verfügbar; Archive werden nicht mit "
-                           "Root-Rechten analysiert")
+        return [], False, ("Parser-Sandbox (systemd) nicht verfügbar; Archive werden weder mit "
+                           "Root-Rechten noch ungeschützt analysiert")
     locations = code_locations()
     environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                    "PYTHONNOUSERSITE": "1",

@@ -1,5 +1,7 @@
 import ctypes
 import json
+from pathlib import Path
+from forensic_triage import privileged
 import os
 import stat
 import subprocess
@@ -93,7 +95,7 @@ def test_statx_metadata_reads_birth_time_without_subprocess(tmp_path, monkeypatc
         statx = StatxCall()
 
     monkeypatch.setattr(fast_inventory.ctypes, "CDLL", lambda *_args, **_kwargs: Library())
-    monkeypatch.setattr(fast_inventory, "run_command", lambda *_args, **_kwargs: pytest.fail("subprocess per file"))
+    monkeypatch.setattr(privileged, "run_command", lambda *_args, **_kwargs: pytest.fail("subprocess per file"))
     data = fast_inventory._stat_metadata(target)
     # Alpha 87: the entry's own lstat mode is part of the metadata so that
     # symlinks and special files are never inventoried as regular files.
@@ -141,7 +143,7 @@ def test_statx_unavailable_falls_back_to_nofollow_os_stat(tmp_path, monkeypatch)
 
 
 def test_readonly_inventory_verifies_child_and_mount_options(tmp_path, monkeypatch):
-    target = tmp_path / "partition"
+    target = Path("/dev/fake-partition")  # the gateway only mounts device nodes
     mounted = tmp_path / "mounted"
     mounted.mkdir()
     calls = []
@@ -155,7 +157,7 @@ def test_readonly_inventory_verifies_child_and_mount_options(tmp_path, monkeypat
             return subprocess.CompletedProcess(args, 0, json.dumps({"filesystems": [{"options": "ro,nosuid,nodev,noexec"}]}), "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(fast_inventory, "run_command", command)
+    monkeypatch.setattr(privileged, "run_command", command)
     monkeypatch.setattr(fast_inventory, "index_containers", lambda *_args: {})
     fast_inventory.readonly_mount_inventory(target, "001")
     assert calls[0] == ("ro", target)
@@ -174,7 +176,7 @@ def test_failed_child_ro_verification_prevents_mount(tmp_path, monkeypatch):
     def reject(_device):
         raise fast_inventory.SafetyError("RO verification failed")
     monkeypatch.setattr(fast_inventory, "enforce_read_only", reject)
-    monkeypatch.setattr(fast_inventory, "run_command", lambda args, **_kwargs: calls.append(args))
+    monkeypatch.setattr(privileged, "run_command", lambda args, **_kwargs: calls.append(args))
     with pytest.raises(fast_inventory.SafetyError):
         fast_inventory.readonly_mount_inventory(target, "001")
     assert not any(args and args[0] == "mount" for args in calls)

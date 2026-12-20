@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable
+
+from . import privileged
 
 
 class ScanProcessError(RuntimeError):
@@ -34,10 +35,7 @@ class ScanIdentityError(ScanProcessError):
 def worker_command() -> list[str]:
     """Use a private mount namespace on Linux so worker mounts cannot leak."""
     base = [sys.executable, "-m", "forensic_triage.scan_worker"]
-    unshare = shutil.which("unshare")
-    if sys.platform.startswith("linux") and unshare:
-        return [unshare, "--mount", "--propagation", "private", "--", *base]
-    return base
+    return privileged.scan_worker_command(base)
 
 
 def _stop_process_group(process: subprocess.Popen[str], grace_seconds: float = 1.0) -> bool:

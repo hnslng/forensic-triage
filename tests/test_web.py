@@ -1,5 +1,6 @@
 import io
 import json
+from forensic_triage import privileged
 import subprocess
 import threading
 from pathlib import Path
@@ -338,7 +339,7 @@ def test_block_device_inventory_passes_short_timeout(monkeypatch) -> None:
     def fake_command(args, **kwargs):
         seen.append(kwargs["timeout"])
         return subprocess.CompletedProcess(args, 0, '{"blockdevices": []}')
-    monkeypatch.setattr(web, "run_command", fake_command)
+    monkeypatch.setattr(privileged, "run_command", fake_command)
     monkeypatch.setenv("FORENSIC_TRIAGE_DEVICE_DISCOVERY_TIMEOUT_SECONDS", "1.5")
     assert web.list_block_devices() == []
     assert seen == [1.5]

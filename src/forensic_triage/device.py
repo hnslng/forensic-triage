@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .commands import run_command
+from . import privileged
 
 
 class SafetyError(RuntimeError):
@@ -15,7 +15,7 @@ class SafetyError(RuntimeError):
 
 
 def _run(*args: str) -> str:
-    return run_command(args, capture_output=True).stdout
+    return privileged.inventory_query(list(args)).stdout
 
 
 def inspect_device(device: Path) -> dict[str, Any]:
@@ -53,8 +53,7 @@ def inspect_device(device: Path) -> dict[str, Any]:
 def enforce_read_only(device: Path) -> None:
     if os.geteuid() != 0:
         raise SafetyError("root privileges are required to set block-device read-only mode")
-    run_command(["blockdev", "--setro", str(device)])
-    state = _run("blockdev", "--getro", str(device)).strip()
+    state = privileged.set_block_readonly(device)
     if state != "1":
         raise SafetyError(f"read-only verification failed for {device}: {state!r}")
 

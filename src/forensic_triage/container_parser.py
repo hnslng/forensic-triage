@@ -61,7 +61,8 @@ def _apply_limits(seconds: float, memory_mb: int, max_fd: int, address_space: bo
 
 def _drop_privileges(user: str) -> dict[str, Any]:
     if os.geteuid() != 0:
-        return {"privileges": "unprivileged_caller", "uid": os.geteuid()}
+        # Legacy protocol without sandbox and without a privilege drop: never parse unprotected.
+        raise PermissionError("Parser ohne Sandbox und ohne Rechteabgabe verweigert")
     import ctypes
     import pwd
 

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .commands import run_command
+from . import privileged
 from .container_inventory import ContainerLimits, empty_catalog
 from .crypto_rules import bundled_rules
 from .device import (
@@ -34,9 +34,7 @@ from .work_inventory import InventoryStopped, ScanLock, WorkInventory
 
 
 def _command(args: list[str]) -> str:
-    # Names that are not valid UTF-8 survive as surrogates and are escaped when written.
-    result = run_command(args, capture_output=True, errors="surrogateescape")
-    return result.stdout
+    return privileged.sleuthkit_command(args)
 
 
 def _mount_inventory(*args, **kwargs):

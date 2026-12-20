@@ -1,5 +1,6 @@
 """Action coordination: deterministic races over real HTTP; dangerous actions are simulated."""
 import fcntl
+from forensic_triage import privileged
 import json
 import os
 import sqlite3
@@ -164,7 +165,7 @@ def test_sighting_is_refused_while_an_action_is_reserved(server, monkeypatch, na
 def test_ejection_blocks_the_sighting_of_the_same_device(server, monkeypatch):
     first, second = clients(server)
     gate = Gate()
-    monkeypatch.setattr(web, "run_command", lambda args, **_kwargs: gate() if "eject" in args[0] else None)
+    monkeypatch.setattr(privileged, "run_command", lambda args, **_kwargs: gate() if "eject" in args[0] else None)
     monkeypatch.setattr(web, "run_isolated_scan", lambda *a, **k: pytest.fail("worker started"))
     eject = Running(first.call, "POST", "/api/devices/eject", {"device_path": "/dev/sdx"})
     assert gate.inside.wait(5)

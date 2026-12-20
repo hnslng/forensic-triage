@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from .commands import run_command
+from . import privileged
 from .container_inventory import empty_catalog
 from .crypto_rules import CRYPTO_CATEGORIES, classify_app as classify_app_rule, classify_file as classify_file_rule
 from . import diagnostics as diag
@@ -43,7 +43,7 @@ def tools_available() -> bool:
 
 
 def _run(args: list[str], *, timeout: float = 10, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return run_command(args, check=check, capture_output=True, timeout=timeout)
+    return privileged.mobile_tool(args, check=check, timeout=timeout)
 
 
 def _plist(raw: str) -> Any:

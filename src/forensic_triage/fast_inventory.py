@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .classifier import classify, original_extension_for
-from .commands import run_command
+from . import privileged
 from .container_inventory import ContainerLimits, index_containers
 from .device import ForeignMountError, IdentityMismatchError, SafetyError, enforce_read_only
 from .period import evaluate_file_period
@@ -146,7 +146,7 @@ def _special_record(path: Path, relative: str, partition_slot: str, meta: dict[s
 
 
 def _run(*args: str) -> str:
-    return run_command(args, capture_output=True).stdout
+    return privileged.inventory_query(list(args)).stdout
 
 
 def find_partition_path(lsblk_data: dict[str, Any], start_sector: int) -> Path:
@@ -343,9 +343,7 @@ def readonly_mount_inventory(
     files, directories, mount_info, containers = [], [], {}, empty_catalog()
     try:
         requested_options = ",".join([MOUNT_BASE_OPTIONS, *extras])
-        run_command(
-            ["mount", "-o", requested_options, str(partition_device), str(mountpoint)],
-        )
+        privileged.mount_readonly(partition_device, mountpoint, requested_options)
         mounted = True
         info = json.loads(
             _run("findmnt", "--json", "--mountpoint", str(mountpoint), "--output",
@@ -392,7 +390,7 @@ def readonly_mount_inventory(
         binding_lost = isinstance(sys.exc_info()[1], (IdentityMismatchError, ForeignMountError))
         if mounted:
             try:
-                run_command(["umount", str(mountpoint)])
+                privileged.unmount(mountpoint)
             except Exception as exc:
                 mount_info["cleanup_failed"] = True
                 mount_info["cleanup_error"] = str(exc)

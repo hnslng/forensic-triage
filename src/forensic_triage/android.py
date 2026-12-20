@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .commands import run_command
+from . import privileged
 from .container_inventory import empty_catalog
 from .crypto_rules import CRYPTO_CATEGORIES, classify_app
 from . import diagnostics as diag
@@ -51,7 +51,7 @@ CAMERA_MARKERS = (
 
 
 def _run(args: list[str], *, timeout: float = 8, check: bool = False) -> subprocess.CompletedProcess[str]:
-    return run_command(args, check=check, capture_output=True, timeout=timeout)
+    return privileged.mobile_tool(args, check=check, timeout=timeout)
 
 
 def _sysfs_text(path: Path) -> str:

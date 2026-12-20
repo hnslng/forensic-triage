@@ -3,6 +3,7 @@
 All media are synthetic temporary directories; nothing outside tmp_path is read.
 """
 import json
+from forensic_triage import privileged
 import os
 import socket
 import subprocess
@@ -266,7 +267,7 @@ def test_mount_inventory_exposes_special_objects_and_denies_symlinked_containers
             return subprocess.CompletedProcess(args, 0, json.dumps({"filesystems": [{"options": "ro,nosuid,nodev,noexec"}]}), "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(fast_inventory, "run_command", command)
+    monkeypatch.setattr(privileged, "run_command", command)
     files, _dirs, info, containers = fast_inventory.readonly_mount_inventory(Path("/dev/fake1"), "001", LIMITS)
     assert [item["path"] for item in files] == ["ordner/innen.zip"]
     assert [item["path"] for item in info["filesystem_objects"]] == ["beweis.zip"]

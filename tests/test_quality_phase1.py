@@ -1,5 +1,6 @@
 """Synthetic regressions for empty/failed/partial inventory and guarded decisions."""
 import csv
+from forensic_triage import privileged
 import json
 import shutil
 import subprocess
@@ -103,9 +104,9 @@ def test_unmount_failure_keeps_inventory_and_mountpoint(tmp_path,monkeypatch):
     def command(args,**kwargs):
         if args[0]=='umount':raise subprocess.CalledProcessError(1,args)
         return SimpleNamespace(stdout=json.dumps({'filesystems':[{'options':'ro,nosuid,nodev,noexec'}]}))
-    monkeypatch.setattr(fast_inventory,'run_command',command)
+    monkeypatch.setattr(privileged,'run_command',command)
     with pytest.raises(fast_inventory.InventoryCleanupError) as exc:
-        fast_inventory.readonly_mount_inventory(tmp_path/'fake-block','002')
+        fast_inventory.readonly_mount_inventory(Path('/dev/fake-block'),'002')
     files,_,info,_=exc.value.result
     assert files[0]['path']=='good.txt'
     assert info['cleanup_failed'] is True

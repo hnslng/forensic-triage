@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .commands import run_command
+from . import privileged
 from .device import SafetyError
 
 # blkid type -> prefixes of the TSK "File System Type" that confirm it
@@ -54,8 +54,7 @@ def gpt_signature_present(device: Path) -> bool:
 def probe_signatures(device: Path) -> dict[str, Any]:
     """Low-level ``blkid`` probe of the whole disk (no cache, no udev database)."""
     try:
-        completed = run_command(["blkid", "-p", "-o", "export", str(device)], check=False,
-                                capture_output=True)
+        completed = privileged.probe_signatures(device)
     except OSError as exc:
         raise UnsupportedLayoutError("unknown", f"Dateisystemprüfung nicht möglich: {exc}") from exc
     values = dict(line.split("=", 1) for line in (completed.stdout or "").splitlines() if "=" in line)

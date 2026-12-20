@@ -1,5 +1,6 @@
 """Media without a partition table: accept only unambiguous filesystems (mocked probes)."""
 import json
+from forensic_triage import privileged
 import subprocess
 from pathlib import Path
 
@@ -12,7 +13,7 @@ DIRECT = {**IDENTITY, "partitions": [], "partition_table_type": "", "partition_t
 
 
 def blkid(monkeypatch, output="", code=0):
-    monkeypatch.setattr(layout, "run_command",
+    monkeypatch.setattr(privileged, "run_command",
                         lambda args, **_k: subprocess.CompletedProcess(args, code, stdout=output, stderr=""))
 
 

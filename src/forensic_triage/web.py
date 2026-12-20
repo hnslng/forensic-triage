@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
 from .casefiles import CaseStore, safe_component
-from .commands import run_command
+from . import privileged
 from .crypto_rules import bundled_rules as bundled_crypto_rules, load_rules as load_crypto_rules, save_rules as save_crypto_rules, seed_rules as seed_crypto_rules
 from . import diagnostics as diag
 from .browser_access import JSON, OCTET_STREAM, content_type, validate_content_type, validate_csrf, validate_host_and_origin
@@ -263,11 +263,7 @@ def read_power_status(force: bool = False) -> dict[str, Any]:
         if not force and LAST_POWER_STATUS and now - LAST_POWER_STATUS_AT < 5:
             return dict(LAST_POWER_STATUS)
         try:
-            completed = subprocess.run(
-                ["/usr/bin/vcgencmd", "get_throttled"], check=True,
-                capture_output=True, text=True, timeout=2,
-            )
-            status = parse_throttled_status(completed.stdout)
+            status = parse_throttled_status(privileged.power_supply_status())
         except (OSError, ValueError, subprocess.SubprocessError):
             status = {
                 "state": "unknown", "label": "STROMSTATUS UNBEKANNT",
@@ -359,14 +355,11 @@ def device_discovery_backoff_seconds() -> float:
 
 def list_block_devices(timeout: float | None = None) -> list[dict[str, Any]]:
     """Read the current kernel block-device inventory."""
-    completed = run_command(
+    completed = privileged.inventory_query(
         [
             "lsblk", "--json", "--bytes", "--output",
             "NAME,PATH,TYPE,TRAN,SIZE,VENDOR,MODEL,SERIAL,UUID,LABEL,RO,MOUNTPOINTS",
         ],
-        check=True,
-        text=True,
-        capture_output=True,
         timeout=timeout if timeout is not None else device_discovery_timeout_seconds(),
     )
     return json.loads(completed.stdout).get("blockdevices", [])
@@ -459,10 +452,10 @@ def cached_media_discovery(*, reactivate: bool = False) -> tuple[list[dict[str, 
         try:
             if reactivate:
                 for path in ejected_usb_paths(list_block_devices()):
-                    run_command(["/usr/bin/eject", "-t", path], capture_output=True, timeout=2.0)
+                    privileged.reactivate_ejected(path)
                     reactivated.append(path)
                 if reactivated:
-                    run_command(["/usr/bin/udevadm", "settle"], capture_output=True, timeout=2.0)
+                    privileged.settle_devices()
             devices = discover_media_devices()
         except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             LAST_DEVICE_DISCOVERY_ERROR = f"Datenträgererkennung blockiert oder nicht verfügbar: {exc}"
@@ -894,10 +887,7 @@ def update_job_states() -> dict[str, bool]:
     states: dict[str, bool] = {}
     for action in ("check", "install", "offline"):
         try:
-            completed = subprocess.run(
-                ["/usr/bin/systemctl", "is-active", f"forensic-triage-update@{action}.service"],
-                check=False, capture_output=True, text=True, timeout=2,
-            )
+            completed = privileged.update_unit_state(action)
             # A running oneshot unit reports "activating", which is-active counts as inactive.
             states[action] = (completed.returncode == 0
                               or str(getattr(completed, "stdout", "") or "").strip() in {"activating", "reloading"})
@@ -1693,14 +1683,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         try:
             # The transient root unit survives the web process and gives the
             # accepted response time to reach the browser before shutdown.
-            subprocess.run(
-                [
-                    "/usr/bin/systemd-run", "--quiet", "--collect",
-                    "--unit=triagebox-power-action", "--on-active=3s",
-                    "/usr/bin/systemctl", "--no-wall", action,
-                ],
-                check=True, capture_output=True, text=True, timeout=5,
-            )
+            privileged.schedule_power_action(action)
             logging.warning("operator requested system power action: %s", action)
             self._json(HTTPStatus.ACCEPTED, {"action": action, "scheduled_in_seconds": 3})
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1739,10 +1722,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 return
         # Answered only after the reservation is settled.
         try:
-            subprocess.run(
-                ["/usr/bin/systemctl", "start", "--no-block", f"forensic-triage-update@{action}.service"],
-                check=True, capture_output=True, text=True, timeout=5,
-            )
+            privileged.start_update_unit(action)
             diag.event(
                 "UPDATE",
                 "Update-Installation angefordert" if action == "install" else "Update-Prüfung angefordert",
@@ -1802,10 +1782,7 @@ class TriageHandler(BaseHTTPRequestHandler):
             os.replace(temporary, target)
             temporary = None
             try:
-                subprocess.run(
-                    ["/usr/bin/systemctl", "start", "--no-block", "forensic-triage-update@offline.service"],
-                    check=True, capture_output=True, text=True, timeout=5,
-                )
+                privileged.start_update_unit("offline")
             except (OSError, subprocess.SubprocessError):
                 target.unlink(missing_ok=True)
                 raise
@@ -1899,8 +1876,8 @@ class TriageHandler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.CONFLICT, {"error": refusal})
                 return
             try:
-                run_command(["sync"])
-                run_command(["/usr/bin/eject", path], capture_output=True)
+                privileged.flush_buffers()
+                privileged.eject(path)
             finally:
                 reservation.release()
             self._json(HTTPStatus.OK, {
@@ -2351,6 +2328,8 @@ def _refuse_unready_release() -> None:
 
 def main() -> None:
     args = parser().parse_args()
+    if os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX"):
+        raise SystemExit("FORENSIC_TRIAGE_PARSER_SANDBOX ist ein reiner Testschalter; Dienststart verweigert.")
     if args.scan_timeout <= 0 or args.command_timeout <= 0:
         raise SystemExit("Zeitlimits müssen größer als null sein.")
     _refuse_unready_release()
