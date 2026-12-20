@@ -398,9 +398,28 @@ def expected_root_entries() -> set[str]:
 
 
 def stale_mountpoints() -> set[str]:
-    """Empty, root-owned directories that systemd left in the sandbox root as mountpoints of
-    earlier runs (for example a release under another top-level path). They expose no content;
-    any non-empty or foreign entry is *not* returned and therefore fails the isolation check."""
+    """Top-level names in the sandbox root that hold only root-owned *directories* (no files,
+    links or devices): mountpoint trees systemd left from earlier runs, for example
+    ``opt/tbx-candidate/src`` after a release under ``/opt``. They expose no content. Anything
+    else is not returned and therefore still fails the isolation check."""
+
+    def only_directories(path: str, budget: list[int]) -> bool:
+        try:
+            entries = list(os.scandir(path))
+        except OSError:
+            return False
+        for entry in entries:
+            budget[0] -= 1
+            if budget[0] < 0:
+                return False
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                return False
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or not only_directories(entry.path, budget):
+                return False
+        return True
+
     names: set[str] = set()
     try:
         entries = list(os.scandir(SANDBOX_ROOT))
@@ -409,10 +428,10 @@ def stale_mountpoints() -> set[str]:
     for entry in entries:
         try:
             info = entry.stat(follow_symlinks=False)
-            if stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not os.listdir(entry.path):
-                names.add(entry.name)
         except OSError:
             continue
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and only_directories(entry.path, [500]):
+            names.add(entry.name)
     return names
 
 
