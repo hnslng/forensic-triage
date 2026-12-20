@@ -16,7 +16,7 @@ Die Architektur trägt. Vier Dinge müssen gegenüber dem bisherigen Plan geänd
 
 ## Umgebungen
 
-| | DEV-VM 103 (Messungen) | ARM64-Gast in der DEV-VM (Kompatibilität) |
+| | DEV-VM (Messungen) | ARM64-Gast in der DEV-VM (Kompatibilität) |
 |---|---|---|
 | Debian | 13.8 | 12 (bookworm) |
 | Kernel | 6.12.118, x86_64 | 6.1.176, aarch64, Cortex-A53, **emuliert** |

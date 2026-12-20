@@ -1,0 +1,105 @@
+# Alpha 91/92 – Privilegientrennung: Entwicklungsplan
+
+Stand 20. Dezember 2026. **Zweistufige Auslieferung genehmigt (20.12.2026):** Alpha 91 bereitet vor und bringt einen rückfallfähigen Updater, Alpha 92 aktiviert die Privilegientrennung. Sicherheit, verlässliche Updates und Wiederherstellbarkeit haben Vorrang vor Tempo. AP0 ist abgeschlossen; die AP0-Erkenntnisse sind **verbindliche Architekturvorgaben**. Nachweise, Befehlsliste, Protokollregeln und Risiken: [alpha91-ap0-feasibility.md](alpha91-ap0-feasibility.md).
+
+## 1. Ziel und Grenzen
+
+Kein Prozess, der HTTP-Daten oder fremde Datei-/Archivinhalte verarbeitet, läuft als UID 0. Root bleibt nur ein kleiner Gerätehelfer mit fester Befehlsliste und der Updater. Auslieferung als Systemmigration über den Updater der Generation 2 – keine Neuinstallation.
+
+Nicht Teil von Alpha 91: HTTPS, neue Zeitstempel- oder Stichwortsemantik, Vorschau, neue Erkennungsregeln.
+
+## 2. Bestand: Was heute root braucht (Alpha 90)
+
+| Funktion | Stelle | Künftig |
+|---|---|---|
+| `blockdev --setro` / `--getro` | `device.py` | Helfer |
+| `blkid -p`, Identität, Lesen des Blockgeräts | `layout.py`, `device.py` | Helfer |
+| `mount` / `umount` | `fast_inventory.py` | Helfer |
+| `mmls`, `fls`, `fsstat` | `scanner.py` | Sandbox wie die Parser (nur Deskriptor) |
+| Inventar lesen (fremde UIDs, `0600`) | `evidence_access.py` | Scan-Benutzer mit `CAP_DAC_READ_SEARCH` |
+| Prüfung fremder Mounts (`/proc/1/mountinfo`) | `device.py` | voraussichtlich ohne root (zu klären: `hidepid`) |
+| Auswurf, `udevadm`, Neustart/Aus, Start der Update-Unit | `web.py` | Helfer |
+| `adb`, `idevice*`, `ifuse` | `android.py`, `iphone.py` | eigener Benutzer (zu klären) |
+| `lsblk`, sysfs | `web.py`, `device.py` | ohne root |
+
+## 3. Zielarchitektur (nach AP0)
+
+```
+Browser ── nginx ── triagebox-web (keine Capabilities, keine Geräte)
+                        │ SOCK_SEQPACKET, SO_PEERCRED, feste Befehle
+                        ▼
+                    triagebox-helper (root: SYS_ADMIN, SETUID, SETGID; kein Netz)
+                        │ startet Units, übergibt nur Deskriptoren
+                        ├── Scan-Job  (DAC_READ_SEARCH, leere Wurzel, abgehängter Mount)
+                        ├── TSK-Job   (keine Capability, Gruppe disk/cdrom, ein Gerät read-only)
+                        └── Parser    (Alpha 90, unverändert)
+                    triagebox-mobile (ADB auf Unix-Socket, idevice*, ifuse)
+                    usbmuxd          (läuft bereits als Benutzer usbmux)
+```
+
+**Helfer-Befehle (abschließend):** `start_scan`, `job_status`, `cancel_scan`, `eject`, `reactivate`, `power`, `update`. Einhängen und Parserstart sind interne Schritte des Jobs; der Webdienst erhält nie Deskriptoren.
+
+**Verbindliche Regeln aus AP0:**
+
+- Verzeichnisdeskriptoren nur von **abgehängten** Mounts (`umount -l`), auch nicht für die Ausgabe.
+- Root löst keinen vom Webdienst beschreibbaren Pfadbestandteil auf.
+- TSK-Sandbox mit gebundener `/etc/localtime` (sonst verschobene Zeitstempel) und Selbsttest des Gerätefilters (sonst Fail-open).
+- Parser: Aufrufer ohne root darf nie „ungeschützt parsen“ bedeuten.
+
+## 4. Probenergebnisse
+
+| Probe | Ergebnis |
+|---|---|
+| S1 TSK ohne root | ja, ohne Capability (systemd 257 x86 und 252 ARM64) |
+| S2 Mount im Helfer | ja, nur mit abgehängtem Mount; `DAC_READ_SEARCH` für den Scan nötig |
+| S3 Mobilgeräte | Rechte geklärt; Protokolle, Pairing und `ifuse` brauchen echte Geräte |
+| S4 Helfer-Prototyp | drei Capabilities genügen |
+| S6 Eigentümerwechsel | wiederaufnehmbar und umkehrbar (synthetisch) |
+
+## 5. Arbeitspakete
+
+### Alpha 91 – Vorbereitung und rückfallfähige Updatearchitektur (Betriebsmodell unverändert: Dienst bleibt root)
+
+| AP | Inhalt | Fertig, wenn |
+|---|---|---|
+| 0 | Proben, Skripte und Bericht versioniert (`experiments/alpha91-ap0/`, `docs/alpha91-ap0-feasibility.md`) | **abgeschlossen** |
+| 1 | Alle privilegierten Aufrufe hinter eine zentrale interne Schnittstelle (`privileged.py`, selber Prozess); ungeschütztes Parsen grundsätzlich verweigert | Architekturtest: kein privilegiertes Werkzeug außerhalb; alle Tests grün; Scan in DEV unverändert |
+| 2 | Abhängigkeiten: gesperrte Hashliste im signierten Release (`pip --require-hashes`, kein unsigniertes `pip --upgrade`, keine Build-Isolation aus PyPI) | Online-Update installiert nur Pakete mit Hash aus dem signierten Baum; manipuliertes Paket wird abgewiesen |
+| 3 | Getrennte Bereiche: Upload-Spool (web-schreibbar), Konfiguration, privilegierter Migrations-/Wiederherstellungsbereich (nur root); Updater schreibt nie als root über web-beschreibbare Pfade | Pfadtest mit Symlinks in Spool und Einstellungen; root folgt keinem |
+| 4 | Rückfallfähiger Updater: Transaktionsjournal (fsync) mit Sicherung aller Dienstdateien, nginx/journald, Prüfschlüssel, Benutzer/Gruppen, Eigentümer, Konfiguration und Laufzeitlink; Wiederherstellungsdienst beim Booten vor dem Webdienst; Healthcheck auch für den Helfer | Stromausfall/`SIGKILL` an jedem Schritt (systematisch, VM hart aus) führt nach dem Neustart deterministisch zum alten oder neuen, vollständigen Zustand |
+| 5 | Root-Helfer vorbereitet (Protokoll, Schema, `SO_PEERCRED`, Sperren, Audit), installiert, aber **nicht** von Scan/Web genutzt | Negativtests und Fuzzing: unbekannte Befehle, fremde Benutzer, Systemdatenträger, Identitätswechsel, Übergröße abgewiesen |
+| 6 | Abnahme Alpha 91: Update 90 → 91 online und offline praktisch nachgewiesen (85–89 über 90), Rückfall 91 → 90, Wiederherstellungstests | Abnahmebericht; Veröffentlichung nur nach ausdrücklicher Freigabe |
+
+Alpha 91 bleibt **Systemgeneration 1 und rückwärtskompatibel**: Der Alpha-90-Updater, der das Update auf 91 ausführt, hat noch keinen Wiederherstellungsmechanismus. Deshalb bringt 91 nur Additives mit, das Alpha 90 nicht stört.
+
+### Alpha 92 – Aktivierung (Alpha 91 ist notwendiges Zwischenupdate: `minimum_installed_version: 0.2.0a91`)
+
+| AP | Inhalt |
+|---|---|
+| 7 | Mobil-Dienst getrennt (vor dem Rechteentzug des Webdienstes); ADB auf Unix-Socket, `adbkey` übernehmen |
+| 8 | Scan-Benutzer mit `CAP_DAC_READ_SEARCH`, sofort abgehängte Mounts, begrenzte Dateisystemsicht und Geräterechte; TSK-Sandbox ohne Capability, mit Zeitzone und Gerätefilter-Selbsttest; Parser über den Helfer |
+| 9 | Webdienst unprivilegiert, Helfer aktiv, Automount-udev-Regel |
+| 10 | Kontrollierte Eigentümermigration (Journal, Vorher-/Nachher-Prüfsummen, wiederaufnehmbar, umkehrbar) |
+| 11 | Vollständige Installations-, Update-, Abbruch- und Wiederherstellungstests; Pi-Abnahme vor Einsatzfreigabe |
+
+## 6. Migrationen und Wiederherstellung
+
+`0001` Benutzer/Gruppen, udev-Regel · `0002` Helfer-Units, Spool- und Jobverzeichnis · `0003` Mobil-Dienst, `adbkey` · `0004` Eigentümerwechsel mit Journal · `0005` Web-/Scan-Units. Keine neuen Systempakete.
+
+Neue Operationen bringt der Migrationsrunner aus dem verifizierten Kandidaten selbst mit. Der Alpha-90-Updater stellt nach einem Fehlschlag keine Unit-Dateien wieder her und blockiert bei Systemgeneration 2 den Rückfall.
+
+**Entschieden:** zweistufig (Abschnitt 5). Benutzer-, Eigentümer- und Rechtemigrationen kommen erst mit Alpha 92 und laufen unter dem Alpha-91-Updater mit Journal und Boot-Wiederherstellung. Eine reine Exception-Behandlung genügt nicht.
+
+Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`. Alpha 92: Updater-Generation 3, `minimum_installed_version: 0.2.0a91`. Jedes Release **signiert** (`scripts/sign_release.py`).
+
+## 7. Abnahmekriterien
+
+- Webdienst, Scan, TSK, Parser nachweislich nicht UID 0.
+- Helfer nimmt nur die dokumentierten Befehle an.
+- Unverändert: Schreibschutz, Identitätsbindung, Teilinventar und Wiederaufnahme, Aktionssperren, Parser-Sandbox, historische Fälle, Zugangsdaten.
+- Online und offline von Alpha 90; von 85–89 über das Zwischenupdate Alpha 90.
+- Pi: Vor Einsatzfreigabe Abnahme auf ARM64 (systemd 252) – nicht aus VM-Werten ableitbar.
+
+## 8. Exakt nächster Schritt
+
+**AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); danach **AP2** (Abhängigkeiten mit Hashliste).

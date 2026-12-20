@@ -1,6 +1,6 @@
 # Alpha 91 AP0 – feasibility probes (experimental, not product code)
 
-Run only against the DEV VM with synthetic media. `./run.sh <probe>` sends the scripts of one probe to VM 103
+Run only against the DEV VM with synthetic media. `./run.sh <probe>` sends the scripts of one probe to the DEV VM
 and runs them as root. Prerequisites: snapshot `s07-ci-alpha89-fixtures`, `triagebox-testenv/host/upload.sh afd9e82`.
 
 | Probe | Question |

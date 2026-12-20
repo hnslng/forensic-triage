@@ -1,0 +1,44 @@
+# Alpha 91 – Entwicklungsstand (nicht veröffentlicht)
+
+Stand: **20. Dezember 2026**, Branch `feature/alpha91-privilege-separation`. Kein Release, kein Merge in `main`, keine Installation auf einem Produktiv- oder Testgerät außerhalb der DEV-VM. Veröffentlicht ist weiterhin **v0.2.0-alpha.90**.
+
+Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91-ap0-feasibility.md](alpha91-ap0-feasibility.md)
+
+## Arbeitspakete
+
+| AP | Inhalt | Status |
+|---|---|---|
+| 0 | Machbarkeitsproben der Privilegientrennung | **abgeschlossen** (Telefone nur teilweise, ohne echte Geräte) |
+| 1 | Zentrale Schnittstelle `privileged.py`, kein ungeschütztes Parsen | **umgesetzt**, Abnahme in der DEV-VM siehe unten |
+| 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release | offen |
+| 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | offen |
+| 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung | offen |
+| 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing | offen |
+| 6 | Abnahme Alpha 91 (Update 90 → 91 praktisch nachgewiesen) | offen |
+| 7–11 | Alpha 92: Aktivierung der Privilegientrennung | offen |
+
+## Was AP1 ändert
+
+- `privileged.py` ist das einzige Modul, das Geräte-, Mount-, Sleuth-Kit-, Telefon-, Neustart- und Update-Prozesse startet. Jede Operation hat einen festen Namen und eine feste Parameterform: keine freien Befehle, Programme, Mountoptionen oder relativen Pfade. Mountoptionen nur aus einer festen Liste, Geräte nur unter `/dev`. Werte von angeschlossenen Telefonen werden nie zu Programmoptionen.
+- Ein Architekturtest (`tests/test_alpha91_privileged_boundary.py`) erzwingt die Grenze. Der Webdienst startet keinen Prozess mehr direkt.
+- Der Archivparser behandelt einen Aufrufer ohne root nicht mehr als abgesichert. Ohne systemd-Sandbox wird nichts geparst. Unit-Tests nutzen einen ausdrücklichen Testschalter; mit diesem Schalter verweigert der Webdienst den Start. Das alte Parserprotokoll verweigert die Arbeit ohne Rechteabgabe.
+- Korrektur am Alpha-90-Selbsttest der Parser-Sandbox: Leere Mountpunkt-Bäume, die systemd von früheren Läufen im Sandbox-Wurzelverzeichnis hinterlässt, galten als Isolationsfehler, so dass das Ergebnis von früheren Läufen abhing. Akzeptiert werden nur Bäume aus root-eigenen Verzeichnissen ohne Dateien, Links oder Geräte.
+- Betriebsmodell unverändert: Der Dienst läuft weiter als root. Für gültige Eingaben verhalten sich alle Aufrufe wie in Alpha 90.
+
+## Testergebnisse
+
+| Prüfung | Umgebung | Ergebnis |
+|---|---|---|
+| Unit- und Integrationstests (pytest) | macOS, Python 3.12, ohne root | **707 bestanden, 6 übersprungen** auf dem Endstand (die übersprungenen brauchen root und systemd; sie laufen in der Linux-Stufe) |
+| Linux-Stufe der lokalen CI, Lauf 1 | DEV-VM, Debian 13, root | Fehlschlag durch einen veralteten Prüfstand aus dem VM-Snapshot (kannte den Alpha-90-Sandbox-Nachweis nicht). Prüfstand aktualisiert. |
+| Linux-Stufe, Läufe 2 und 3 | DEV-VM | Fehlschlag: Sandbox-Selbsttest und zwei Root-Tests wegen der zurückgelassenen Mountpunkte (siehe oben). Alle übrigen Schritte grün: 16 USB-Testmedien ohne Abweichung, Images unverändert, Parser-Sandbox unter dem echten Dienst-Sandboxing `SANDBOX OK`. |
+| Linux-Stufe, Lauf 4 (Commit `bcce66a`) | DEV-VM | **PASS**: alle sechs Schritte grün. Root-Tests 712 bestanden / 1 übersprungen (auch aus einer 0700-Kopie wie beim Updater), Sandbox-Selbsttest unter dem echten Dienst-Sandboxing ok, 16 USB-Testmedien ohne Abweichung und unverändert, Gerätezugriff unter systemd-Härtung ok. Lauf auf `bcce66a`; der anschließende Doku-Commit ändert keinen Code. |
+| Raspberry Pi / ARM64-Hardware | – | **nicht geprüft** (vor einer Einsatzfreigabe erforderlich) |
+| Update 90 → 91, Wiederherstellung nach Abbruch | – | **ausstehend** (AP4/AP6) |
+| Telefone (adb, libimobiledevice, ifuse) mit echten Geräten | – | **ausstehend** |
+
+## Offene Risiken (Auszug)
+
+- Webdienst, Scan, Mount, Sleuth Kit und Telefonwerkzeuge laufen weiterhin als root (wird mit Alpha 92 aufgehoben).
+- Online-Updates installieren Python-Abhängigkeiten aus PyPI als root, ohne Abdeckung durch die Release-Signatur (AP2).
+- Der `usbmuxd`-Socket ist für jeden lokalen Benutzer nutzbar.
