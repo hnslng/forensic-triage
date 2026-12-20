@@ -394,7 +394,26 @@ def expected_root_entries() -> set[str]:
     for path in (locations["base_prefix"], locations["interpreter"].parent, *locations["python_path"]):
         if len(path.parts) > 1:
             allowed.add(path.parts[1])
-    return allowed
+    return allowed | stale_mountpoints()
+
+
+def stale_mountpoints() -> set[str]:
+    """Empty, root-owned directories that systemd left in the sandbox root as mountpoints of
+    earlier runs (for example a release under another top-level path). They expose no content;
+    any non-empty or foreign entry is *not* returned and therefore fails the isolation check."""
+    names: set[str] = set()
+    try:
+        entries = list(os.scandir(SANDBOX_ROOT))
+    except OSError:
+        return names
+    for entry in entries:
+        try:
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not os.listdir(entry.path):
+                names.add(entry.name)
+        except OSError:
+            continue
+    return names
 
 
 def selftest() -> int:

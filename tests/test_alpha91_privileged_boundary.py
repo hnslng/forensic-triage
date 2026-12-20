@@ -192,3 +192,13 @@ def test_web_service_refuses_to_start_with_the_test_switch(monkeypatch):
     monkeypatch.setattr(web, "serve", lambda *a, **k: pytest.fail("service started"))
     with pytest.raises(SystemExit, match="Testschalter"):
         web.main()
+
+
+def test_only_empty_root_owned_leftovers_count_as_stale_mountpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr(ps, "SANDBOX_ROOT", tmp_path)
+    (tmp_path / "opt").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "secret").write_text("x")
+    (tmp_path / "link").symlink_to("/etc")
+    expected = {"opt"} if os.geteuid() == 0 else set()  # unprivileged test runs own the entries
+    assert ps.stale_mountpoints() == expected
