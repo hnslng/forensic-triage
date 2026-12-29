@@ -252,9 +252,13 @@ else
   if [[ ! -x "$candidate/.venv/bin/python" ]]; then
     python3 -m venv "$candidate/.venv"
   fi
+  # Only wheels whose SHA-256 is listed in the signed release are accepted; nothing is built
+  # from source and pip itself stays the one from the Debian package.
+  failure_message="ABHÄNGIGKEITEN FEHLEN ODER ENTSPRECHEN NICHT DER SIGNIERTEN SPERRLISTE"
+  "$candidate/.venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+    --require-hashes --only-binary=:all: -r "$candidate/deploy/requirements.lock"
   failure_message="ONLINE-RELEASE KONNTE NICHT INSTALLIERT ODER GETESTET WERDEN"
-  "$candidate/.venv/bin/python" -m pip install --upgrade pip
-  "$candidate/.venv/bin/python" -m pip install -e "$candidate[test]"
+  "$candidate/.venv/bin/python" -m pip install --no-index --no-deps --no-build-isolation -e "$candidate"
 fi
 
 "$candidate/.venv/bin/python" -m pytest "$candidate/tests" -q

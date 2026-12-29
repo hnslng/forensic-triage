@@ -91,7 +91,13 @@ case "$MODE" in
     [[ "$(git -C "$candidate" rev-parse HEAD)" == "$COMMIT" && -z "$(git -C "$candidate" status --porcelain --untracked-files=no)" ]]
     echo "bereite $candidate vor (laufende Version bleibt unverändert) …"
     [[ -x $candidate/.venv/bin/python ]] || python3 -m venv "$candidate/.venv"
-    "$candidate/.venv/bin/python" -m pip install -q -e "$candidate[test]"
+    if [[ -f $candidate/deploy/requirements.lock ]]; then
+      "$candidate/.venv/bin/python" -m pip install -q --disable-pip-version-check --force-reinstall \
+        --require-hashes --only-binary=:all: -r "$candidate/deploy/requirements.lock"
+      "$candidate/.venv/bin/python" -m pip install -q --no-index --no-deps --no-build-isolation -e "$candidate"
+    else  # commits before Alpha 91 have no hash list
+      "$candidate/.venv/bin/python" -m pip install -q -e "$candidate[test]"
+    fi
     (cd "$candidate" && .venv/bin/python -m pytest -p no:cacheprovider -q 2>&1 | tail -4; exit "${PIPESTATUS[0]}")
     claim
     if [[ -f $candidate/scripts/migrate_settings.py ]]; then

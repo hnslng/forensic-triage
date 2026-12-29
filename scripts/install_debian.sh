@@ -125,8 +125,11 @@ journalctl --flush
 if [[ ! -x "$PROJECT_ROOT/.venv/bin/python" ]]; then
   run_as_owner python3 -m venv "$PROJECT_ROOT/.venv"
 fi
-run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pip install --upgrade pip
-run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pip install -e "$PROJECT_ROOT[test]"
+# Same rule as the updater: only wheels listed with their SHA-256 in this release. An existing
+# .venv may be reused; without --force-reinstall pip would keep same-version packages unchecked.
+run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+  --force-reinstall --require-hashes --only-binary=:all: -r "$PROJECT_ROOT/deploy/requirements.lock"
+run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pip install --no-index --no-deps --no-build-isolation -e "$PROJECT_ROOT"
 run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pytest "$PROJECT_ROOT/tests" -q
 
 install -d -m 0750 "$CONFIG_DIR"

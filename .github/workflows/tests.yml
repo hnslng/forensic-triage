@@ -28,7 +28,8 @@ jobs:
       - name: Run automated tests as root from a root-only copy (like the updater)
         run: |
           sudo env SOURCE="$GITHUB_WORKSPACE" bash -c 'set -e; umask 077; cp -r "$SOURCE" /root/tbx-ci; cd /root/tbx-ci
-            python3 -m venv .venv; .venv/bin/pip install -q -e ".[test]"; chmod 700 /root/tbx-ci
+            python3 -m venv .venv; .venv/bin/pip install -q --require-hashes --only-binary=:all: -r deploy/requirements.lock
+            .venv/bin/pip install -q --no-index --no-deps --no-build-isolation -e .; chmod 700 /root/tbx-ci
             .venv/bin/python -m pytest -p no:cacheprovider'
       - name: Validate nginx and systemd deployment templates
         run: |
