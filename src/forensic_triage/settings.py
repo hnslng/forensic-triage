@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from .classifier import CATEGORY_EXTENSIONS, extension_for
 from .keywords import PROFILE_ID_PATTERN, load_profile
+from . import safe_paths
 
 
 class SettingsConflict(ValueError):
@@ -124,3 +126,93 @@ def prepare_profiles(root: Path, source: Path) -> Path:
     if not result.is_file():
         raise ValueError("Startprofil fehlt. Lokale Profilkonfiguration prüfen.")
     return result
+
+
+MAX_PROFILE_BYTES = 1024 * 1024
+
+
+def _settings_owner(root: Path) -> tuple[int, int]:
+    """Owner of the settings area, or of the nearest existing directory above it."""
+    current = root
+    while True:
+        try:
+            descriptor, _trusted = safe_paths.open_directory(current)
+        except FileNotFoundError:
+            current = current.parent
+            continue
+        try:
+            info = os.fstat(descriptor)
+            return info.st_uid, info.st_gid
+        finally:
+            os.close(descriptor)
+
+
+def _seed_directory(parent: int, name: str) -> int:
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+
+
+def _validate_profile(name: str, raw: bytes) -> None:
+    with tempfile.TemporaryDirectory(prefix="triagebox-profile-") as temporary:
+        check = Path(temporary) / name
+        check.write_bytes(raw)
+        load_profile(check)
+
+
+def _seed_profiles(root: Path, profiles: dict[str, bytes], required: str) -> None:
+    missing: list[str] = []
+    current = root
+    while True:
+        try:
+            directory, _trusted = safe_paths.open_directory(current)
+            break
+        except FileNotFoundError:
+            missing.insert(0, current.name)
+            current = current.parent
+    try:
+        for name in [*missing, "profiles"]:
+            following = _seed_directory(directory, name)
+            os.close(directory)
+            directory = following
+        for name, raw in profiles.items():
+            if name not in os.listdir(directory):  # an existing entry of any kind is never replaced
+                _validate_profile(name, raw)
+                safe_paths.write_new(directory, name, raw)
+        try:
+            info = os.stat(required, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            info = None
+        if info is None or not stat.S_ISREG(info.st_mode):
+            raise ValueError("Startprofil fehlt oder ist keine reguläre Datei. Lokale Profilkonfiguration prüfen.")
+    finally:
+        os.close(directory)
+
+
+def prepare_profiles_as_owner(root: Path, source: Path) -> None:
+    """``prepare_profiles`` for the root updater (Alpha 91).
+
+    The settings area belongs to the web service. Root therefore reads the shipped profiles
+    first, then gives up its rights for good and writes as the owner of the settings area,
+    without following symbolic links. Must run in a process of its own.
+    """
+    root = Path(os.path.abspath(root))
+    profiles: dict[str, bytes] = {}
+    directory, _trusted = safe_paths.open_directory(source.parent)
+    try:
+        names = sorted(name for name in os.listdir(directory) if name.endswith(".yaml"))
+    finally:
+        os.close(directory)
+    for name in names:
+        if PROFILE_ID_PATTERN.fullmatch(name.removesuffix(".yaml")):
+            profiles[name] = safe_paths.read_regular(source.parent / name, MAX_PROFILE_BYTES)
+    uid, gid = _settings_owner(root)
+    if os.geteuid() == 0 and uid != 0:
+        os.setgroups([])
+        os.setgid(gid)
+        os.setuid(uid)
+        if os.geteuid() == 0 or os.getuid() == 0:
+            raise RuntimeError("Rechteabgabe für die Einstellungen fehlgeschlagen.")
+    _seed_profiles(root, profiles, source.name)

@@ -133,6 +133,9 @@ run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pip install --no-index --no-dep
 run_as_owner "$PROJECT_ROOT/.venv/bin/python" -m pytest "$PROJECT_ROOT/tests" -q
 
 install -d -m 0750 "$CONFIG_DIR"
+# Upload spool (written by the web service) and private update area (root only) are separate.
+install -d -o root -g root -m 0700 /var/lib/triagebox-spool
+install -d -o root -g root -m 0750 /var/lib/forensic-triage
 RUNTIME_LINK="${PROJECT_ROOT}-current"
 RELEASES_ROOT="${PROJECT_ROOT}-releases"
 if [[ -e "$RUNTIME_LINK" && ! -L "$RUNTIME_LINK" ]]; then
@@ -163,7 +166,7 @@ else
   grep -q '^FORENSIC_TRIAGE_UPDATE_REMOTE=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_UPDATE_REMOTE=origin\n' >>"$CONFIG_FILE"
   grep -q '^FORENSIC_TRIAGE_UPDATE_GIT_ROOT=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_UPDATE_GIT_ROOT=%s\n' "$PROJECT_ROOT" >>"$CONFIG_FILE"
   grep -q '^FORENSIC_TRIAGE_UPDATE_STATE_FILE=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_UPDATE_STATE_FILE=/var/lib/forensic-triage/update-status.env\n' >>"$CONFIG_FILE"
-  grep -q '^FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE=/var/lib/forensic-triage/offline-update.tbu\n' >>"$CONFIG_FILE"
+  grep -q '^FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE=/var/lib/triagebox-spool/offline-update.tbu\n' >>"$CONFIG_FILE"
   grep -q '^FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES=268435456\n' >>"$CONFIG_FILE"
   grep -q '^FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS=%s\n' "$OFFLINE_ALLOWED_SIGNERS_FILE" >>"$CONFIG_FILE"
   grep -q '^FORENSIC_TRIAGE_UPDATE_GUARD_FILE=' "$CONFIG_FILE" || printf 'FORENSIC_TRIAGE_UPDATE_GUARD_FILE=/run/forensic-triage-update-requested\n' >>"$CONFIG_FILE"

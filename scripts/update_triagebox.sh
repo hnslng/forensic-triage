@@ -15,6 +15,9 @@ export FORENSIC_TRIAGE_UPDATER_GENERATION=2
 ACTION="${1:-}"
 CONFIG_FILE="/etc/forensic-triage/triage.env"
 LOCK_FILE="/run/forensic-triage-update.lock"
+SCRIPT_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# Alpha 91: root follows no path component that the web service could replace (safe_paths.py).
+SAFE_PATHS=(python3 -I "$SCRIPT_ROOT/src/forensic_triage/safe_paths.py")
 
 if [[ "$ACTION" != "check" && "$ACTION" != "install" && "$ACTION" != "offline" ]]; then
   echo "Verwendung: $0 check|install|offline" >&2
@@ -30,13 +33,22 @@ STATE_FILE="${FORENSIC_TRIAGE_UPDATE_STATE_FILE:-/var/lib/forensic-triage/update
 UPDATE_ENABLED="${FORENSIC_TRIAGE_UPDATE_ENABLED:-true}"
 UPDATE_REMOTE="${FORENSIC_TRIAGE_UPDATE_REMOTE:-origin}"
 UPDATE_GIT_ROOT="${FORENSIC_TRIAGE_UPDATE_GIT_ROOT:-/opt/triagebox}"
-OFFLINE_PACKAGE="${FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE:-/var/lib/forensic-triage/offline-update.tbu}"
 ALLOWED_SIGNERS="${FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS:-/etc/forensic-triage/offline-update-allowed-signers}"
 GUARD_FILE="${FORENSIC_TRIAGE_UPDATE_GUARD_FILE:-/run/forensic-triage-update-requested}"
 LOCK_DIR="${FORENSIC_TRIAGE_LOCK_DIR:-$(dirname "$GUARD_FILE")/forensic-triage-locks}"
 MIGRATION_STATE="${FORENSIC_TRIAGE_MIGRATION_STATE:-/var/lib/forensic-triage/system-migrations.json}"
 export FORENSIC_TRIAGE_MIGRATION_STATE="$MIGRATION_STATE"
 HEALTH_SECONDS="${FORENSIC_TRIAGE_UPDATE_HEALTH_SECONDS:-30}"
+# Private working copy of an uploaded package; the spool itself is never used after the copy.
+UPDATE_WORK_BASE="$(dirname "$MIGRATION_STATE")/update-work"
+UPDATE_WORK="$UPDATE_WORK_BASE.$$"
+SPOOL_PACKAGE="$("${SAFE_PATHS[@]}" package-path "${FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE:-}")"
+OFFLINE_PACKAGE="$UPDATE_WORK/offline-update.tbu"
+OFFLINE_MAX_BYTES="${FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES:-268435456}"
+# Status, history and locks are written by root: refuse before the first write if anyone else could
+# redirect them. No status can be written safely in that case; the message goes to the journal.
+"${SAFE_PATHS[@]}" require-private "$(dirname "$STATE_FILE")" "$(dirname "$MIGRATION_STATE")" \
+  "$(dirname "$LOCK_FILE")" "$(dirname "$GUARD_FILE")" "$LOCK_DIR"
 target=""
 current_version="unbekannt"
 failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
@@ -64,7 +76,8 @@ on_exit() {
   local result=$?
   trap - EXIT
   if [[ "$ACTION" == "offline" ]]; then
-    rm -f -- "$OFFLINE_PACKAGE"
+    "${SAFE_PATHS[@]}" discard "$SPOOL_PACKAGE" || true
+    rm -rf -- "$UPDATE_WORK"
   fi
   if [[ "$guard_owned" == "true" ]]; then
     rm -f -- "$GUARD_FILE"
@@ -100,6 +113,7 @@ if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
     failure_message="UPDATE WÄHREND EINER LAUFENDEN SICHTUNG NICHT ZULÄSSIG"
     exit 1
   fi
+  rm -rf -- "$UPDATE_WORK_BASE".*   # left behind by a power loss; nobody else holds the lock
 fi
 
 CURRENT_ROOT="$(readlink -f "$RUNTIME_LINK" 2>/dev/null || true)"
@@ -120,16 +134,19 @@ if [[ "$ACTION" != "check" ]] && ! "$CURRENT_ROOT/.venv/bin/python" -m forensic_
   failure_message="SYSTEMMIGRATION ERFORDERT WIEDERHERSTELLUNG – UPDATES GESPERRT"
   exit 1
 fi
+# The signature key decides what runs as root: only root may be able to change it.
+failure_message="PRÜFSCHLÜSSEL ODER KONFIGURATION LIEGT IN EINEM UNGESCHÜTZTEN VERZEICHNIS"
+"${SAFE_PATHS[@]}" require-private "$(dirname "$ALLOWED_SIGNERS")" "$(dirname "$CONFIG_FILE")"
+failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
 candidate=""
 if [[ "$ACTION" == "offline" ]]; then
   write_status "installing" "OFFLINE-PAKET WIRD SIGNATURGEPRÜFT" "" "$current_version"
   if [[ ! -r "$ALLOWED_SIGNERS" && -r "$CURRENT_ROOT/deploy/offline-update-allowed-signers" ]]; then
     ALLOWED_SIGNERS="$CURRENT_ROOT/deploy/offline-update-allowed-signers"
   fi
-  if [[ ! -r "$OFFLINE_PACKAGE" || ! -r "$ALLOWED_SIGNERS" ]]; then
-    failure_message="OFFLINE-PAKET ODER ÖFFENTLICHER PRÜFSCHLÜSSEL FEHLT"
-    exit 1
-  fi
+  failure_message="OFFLINE-PAKET ODER ÖFFENTLICHER PRÜFSCHLÜSSEL FEHLT ODER IST UNZULÄSSIG"
+  [[ -r "$ALLOWED_SIGNERS" ]] || exit 1
+  "${SAFE_PATHS[@]}" ingest "$SPOOL_PACKAGE" "$OFFLINE_PACKAGE" "$OFFLINE_MAX_BYTES"
   failure_message="OFFLINE-PAKET IST UNGÜLTIG, NICHT FREIGEGEBEN ODER NICHT KOMPATIBEL"
   if ! target="$("$CURRENT_ROOT/.venv/bin/python" "$CURRENT_ROOT/scripts/prepare_offline_update.py" \
       "$OFFLINE_PACKAGE" "$RELEASES_ROOT" "$ALLOWED_SIGNERS" "$current_version" "$CURRENT_ROOT")"; then

@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from forensic_triage.settings import prepare_profiles
+from forensic_triage.settings import prepare_profiles_as_owner
 
 release_root = Path(__file__).resolve().parents[1]
 policy_file = release_root / "deploy" / "release-policy.json"
@@ -31,4 +31,9 @@ if policy_file.is_file():
 
 source = Path(sys.argv[1])
 root = Path(sys.argv[2])
-prepare_profiles(root, source)
+try:
+    # Writes as the owner of the settings area, never as root through paths it does not control.
+    prepare_profiles_as_owner(root, source)
+except (OSError, ValueError) as exc:
+    print(f"UPDATE ABGELEHNT: Einstellungen konnten nicht sicher übernommen werden: {exc}", file=sys.stderr)
+    sys.exit(4)

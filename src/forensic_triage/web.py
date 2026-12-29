@@ -43,6 +43,7 @@ from .keywords import PROFILE_ID_PATTERN, list_profiles, load_profile, save_prof
 from .iphone import discover_iphones
 from .android import discover_androids
 from .scan_process import ScanIdentityError, ScanProcessError, ScanTimeoutError, run_isolated_scan
+from .safe_paths import offline_package_path
 from .settings import SettingsConflict, atomic_write, default_catalog, load_catalog, prepare_profiles, save_catalog
 
 
@@ -972,9 +973,8 @@ class TriageHTTPServer(ThreadingHTTPServer):
         self.crypto_rules_path = self.settings_root / "crypto-rules.json"
         seed_crypto_rules(self.crypto_rules_path, self.iphone_rules_path)
         self.settings_lock = threading.Lock()
-        self.offline_update_file = Path(os.environ.get(
-            "FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE", "/var/lib/forensic-triage/offline-update.tbu",
-        ))
+        # Uploads have a spool of their own; the private update area is written by root only.
+        self.offline_update_file = offline_package_path(os.environ.get("FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE"))
         self.offline_update_max_bytes = _env_int(
             "FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES", 256 * 1024 * 1024,
         )
@@ -1761,7 +1761,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 maximum = self.server.offline_update_max_bytes // (1024 * 1024)
                 raise ValueError(f"OFFLINE-PAKET IST LEER ODER GRÖSSER ALS {maximum} MB")
             target = self.server.offline_update_file
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             descriptor, name = tempfile.mkstemp(prefix=".offline-update-", dir=target.parent)
             temporary = Path(name)
             remaining = length
