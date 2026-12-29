@@ -1,6 +1,6 @@
 # Alpha 91 – Entwicklungsstand (nicht veröffentlicht)
 
-Stand: **20. Dezember 2026**, Branch `feature/alpha91-privilege-separation`. Kein Release, kein Merge in `main`, keine Installation auf einem Produktiv- oder Testgerät außerhalb der DEV-VM. Veröffentlicht ist weiterhin **v0.2.0-alpha.90**.
+Stand: **30. Dezember 2026**, Branch `feature/alpha91-privilege-separation`. Kein Release, kein Merge in `main`, keine Installation auf einem Produktiv- oder Testgerät außerhalb der DEV-VM. Veröffentlicht ist weiterhin **v0.2.0-alpha.90**.
 
 Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91-ap0-feasibility.md](alpha91-ap0-feasibility.md)
 
@@ -9,8 +9,8 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 | AP | Inhalt | Status |
 |---|---|---|
 | 0 | Machbarkeitsproben der Privilegientrennung | **abgeschlossen** (Telefone nur teilweise, ohne echte Geräte) |
-| 1 | Zentrale Schnittstelle `privileged.py`, kein ungeschütztes Parsen | **umgesetzt**, Abnahme in der DEV-VM siehe unten |
-| 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release | offen |
+| 1 | Zentrale Schnittstelle `privileged.py`, kein ungeschütztes Parsen | **abgeschlossen** |
+| 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release ([Einzelheiten](dependencies.md)) | **abgeschlossen**, Grenzen siehe Risiken |
 | 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | offen |
 | 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung | offen |
 | 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing | offen |
@@ -25,7 +25,21 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 - Korrektur am Alpha-90-Selbsttest der Parser-Sandbox: Leere Mountpunkt-Bäume, die systemd von früheren Läufen im Sandbox-Wurzelverzeichnis hinterlässt, galten als Isolationsfehler, so dass das Ergebnis von früheren Läufen abhing. Akzeptiert werden nur Bäume aus root-eigenen Verzeichnissen ohne Dateien, Links oder Geräte.
 - Betriebsmodell unverändert: Der Dienst läuft weiter als root. Für gültige Eingaben verhalten sich alle Aufrufe wie in Alpha 90.
 
-## Testergebnisse
+## Testergebnisse AP2 (Commit `6c981bd`)
+
+| Prüfung | Umgebung | Ergebnis |
+|---|---|---|
+| pytest | macOS, Python 3.12 | 712 bestanden, 6 übersprungen |
+| CI-Stufe `quick` mit Hashliste | DEV-VM, Python 3.11 | **PASS**, 712 bestanden, 6 übersprungen |
+| CI-Stufe `linux` als root mit Hashliste | DEV-VM, Debian 13, Python 3.13 | **PASS**, 717 bestanden, 1 übersprungen |
+| Auflösung und Download mit Hashprüfung | Python 3.11/3.12/3.13, je x86_64 und aarch64 | alle 6 Kombinationen vollständig (nur Download, nicht auf ARM64 ausgeführt) |
+| Neuinstallation mit dem Installer | DEV-VM | erfolgreich, installierte Versionen entsprechen der Liste |
+| Signiertes Online-Update, falscher Hash für ein Paket | DEV-VM, Testschlüssel und Testrelease nur in der VM | abgebrochen, bisherige Version bleibt aktiv |
+| Signiertes Online-Update, indirektes Paket fehlt in der Liste | DEV-VM | abgebrochen, bisherige Version bleibt aktiv |
+| Signiertes Online-Update, korrekte Liste, piwheels als Zusatzindex | DEV-VM | installiert |
+| Verändertes Paket in vorhandener `.venv` | macOS | ohne `--force-reinstall` unbemerkt, mit `--force-reinstall` ersetzt (Installer angepasst) |
+
+## Testergebnisse AP1
 
 | Prüfung | Umgebung | Ergebnis |
 |---|---|---|
@@ -40,5 +54,5 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 ## Offene Risiken (Auszug)
 
 - Webdienst, Scan, Mount, Sleuth Kit und Telefonwerkzeuge laufen weiterhin als root (wird mit Alpha 92 aufgehoben).
-- Online-Updates installieren Python-Abhängigkeiten aus PyPI als root, ohne Abdeckung durch die Release-Signatur (AP2).
+- Das Online-Update von Alpha 90 auf 91 führt noch der Alpha-90-Updater ohne Hashliste aus. Offline-Updates übernehmen die vorhandene Python-Umgebung ungeprüft.
 - Der `usbmuxd`-Socket ist für jeden lokalen Benutzer nutzbar.
