@@ -131,20 +131,16 @@ def prepare_profiles(root: Path, source: Path) -> Path:
 MAX_PROFILE_BYTES = 1024 * 1024
 
 
-def _settings_owner(root: Path) -> tuple[int, int]:
-    """Owner of the settings area, or of the nearest existing directory above it."""
+def _nearest_directory(root: Path) -> tuple[int, list[str]]:
+    """Open *root* or the nearest existing directory above it; return it and the missing names."""
+    missing: list[str] = []
     current = root
     while True:
         try:
-            descriptor, _trusted = safe_paths.open_directory(current)
+            return safe_paths.open_directory(current)[0], missing
         except FileNotFoundError:
+            missing.insert(0, current.name)
             current = current.parent
-            continue
-        try:
-            info = os.fstat(descriptor)
-            return info.st_uid, info.st_gid
-        finally:
-            os.close(descriptor)
 
 
 def _seed_directory(parent: int, name: str) -> int:
@@ -162,16 +158,8 @@ def _validate_profile(name: str, raw: bytes) -> None:
         load_profile(check)
 
 
-def _seed_profiles(root: Path, profiles: dict[str, bytes], required: str) -> None:
-    missing: list[str] = []
-    current = root
-    while True:
-        try:
-            directory, _trusted = safe_paths.open_directory(current)
-            break
-        except FileNotFoundError:
-            missing.insert(0, current.name)
-            current = current.parent
+def _seed_profiles(directory: int, missing: list[str], profiles: dict[str, bytes], required: str) -> None:
+    """Works only below the open *directory* and closes it."""
     try:
         for name in [*missing, "profiles"]:
             following = _seed_directory(directory, name)
@@ -208,11 +196,14 @@ def prepare_profiles_as_owner(root: Path, source: Path) -> None:
     for name in names:
         if PROFILE_ID_PATTERN.fullmatch(name.removesuffix(".yaml")):
             profiles[name] = safe_paths.read_regular(source.parent / name, MAX_PROFILE_BYTES)
-    uid, gid = _settings_owner(root)
-    if os.geteuid() == 0 and uid != 0:
+    # Resolved once, with root's rights: the owner may not be allowed to pass the directories above.
+    # Everything after giving up the rights works relative to this descriptor.
+    directory, missing = _nearest_directory(root)
+    info = os.fstat(directory)
+    if os.geteuid() == 0 and info.st_uid != 0:
         os.setgroups([])
-        os.setgid(gid)
-        os.setuid(uid)
+        os.setgid(info.st_gid)
+        os.setuid(info.st_uid)
         if os.geteuid() == 0 or os.getuid() == 0:
             raise RuntimeError("Rechteabgabe für die Einstellungen fehlgeschlagen.")
-    _seed_profiles(root, profiles, source.name)
+    _seed_profiles(directory, missing, profiles, source.name)

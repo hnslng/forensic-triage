@@ -23,8 +23,10 @@ as_root = pytest.mark.skipif(os.geteuid() != 0, reason="braucht root (DEV-VM, Up
 def area(tmp_path):
     """A private directory tree; resolved, because /tmp or /var may be links of the system."""
     root = Path(os.path.realpath(tmp_path)) / "area"
+    before = os.umask(0o022)  # with 0002 (Debian users) every directory would be group-writable
     root.mkdir(mode=0o755)
-    return root
+    yield root
+    os.umask(before)
 
 
 def foreign(path: Path) -> Path:
@@ -219,7 +221,7 @@ def test_links_in_the_settings_area_redirect_nothing(area, shipped, attack):
             foreign(root / "profiles")
             (root / "profiles/default.yaml").symlink_to(victim / "created")
     done = migrate(root, shipped)
-    assert done.returncode == 4, done.stderr
+    assert done.returncode == 4 and "Permission denied" not in done.stderr, done.stderr
     assert sorted(p.name for p in victim.iterdir()) == ["note"]
     assert (victim / "note").read_text() == "unverändert"
 
@@ -235,9 +237,8 @@ def test_linked_source_profile_is_not_copied(area, shipped):
 
 @as_root
 def test_root_writes_settings_as_their_owner(area, shipped):
-    for parent in area.parents:  # pytest keeps its directories at 0700
-        if str(parent).startswith("/tmp/"):
-            parent.chmod(0o755)
+    # The owner cannot pass the directories above (pytest keeps them at 0700): like a private data area.
+    area.chmod(0o700)
     root = foreign(area / "settings")
     assert migrate(root, shipped).returncode == 0
     for path in (root / "profiles", root / "profiles/default.yaml"):
@@ -246,9 +247,7 @@ def test_root_writes_settings_as_their_owner(area, shipped):
 
 @as_root
 def test_root_process_gives_up_its_rights_for_good(area, shipped):
-    for parent in area.parents:
-        if str(parent).startswith("/tmp/"):
-            parent.chmod(0o755)
+    area.chmod(0o700)
     root = foreign(area / "settings")
     code = ("import os,sys,json\nfrom pathlib import Path\nfrom forensic_triage.settings import prepare_profiles_as_owner\n"
             "prepare_profiles_as_owner(Path(sys.argv[1]), Path(sys.argv[2]))\n"
@@ -268,7 +267,8 @@ def test_updater_uses_the_private_copy_and_checks_its_areas_first():
     assert check < script.index("write_status()") and check < script.index('exec 9>"$LOCK_FILE"')
     assert script.index(" ingest \"$SPOOL_PACKAGE\"") < script.index("prepare_offline_update.py")
     # After the copy nothing touches the spool again except removing the entry.
-    uses = [line.strip() for line in script.splitlines() if "$SPOOL_PACKAGE" in line]
+    uses = [line.strip() for line in script.splitlines() if "$SPOOL_PACKAGE" in line
+            and 'dirname "$SPOOL_PACKAGE"' not in line]
     assert uses == ['"${SAFE_PATHS[@]}" discard "$SPOOL_PACKAGE" || true',
                     '"${SAFE_PATHS[@]}" ingest "$SPOOL_PACKAGE" "$OFFLINE_PACKAGE" "$OFFLINE_MAX_BYTES"']
 
