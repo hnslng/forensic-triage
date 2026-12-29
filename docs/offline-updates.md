@@ -46,7 +46,7 @@ Eine Installation startet nur ohne laufende Sichtung, Fallarbeit oder anderes Up
 
 ## Bewusste Grenze
 
-Offline-Updates übernehmen die bereits installierte Python-Umgebung. Ein Release, das Systempakete, Python-Abhängigkeiten oder Build-Abhängigkeiten verändert, wird deshalb abgelehnt und muss über den Online-Updater beziehungsweise eine Wartungsinstallation eingespielt werden. Das verhindert, dass ein Paket nur teilweise funktioniert.
+Offline-Updates übernehmen die bereits installierte Python-Umgebung. Ein Release, das Systempakete, Python-Abhängigkeiten oder Build-Abhängigkeiten verändert, wird deshalb abgelehnt und muss über den Online-Updater beziehungsweise eine Wartungsinstallation eingespielt werden. Das verhindert, dass ein Paket nur teilweise funktioniert. Die übernommenen Pakete werden dabei nicht erneut gegen die Hashliste geprüft, siehe [Abhängigkeiten](dependencies.md).
 
 Der Codewechsel ist atomar und ein fehlgeschlagener Dienststart wechselt auf den vorherigen Code zurück. Änderungen an systemd-/nginx-Vorlagen erfolgen wie beim Online-Updater schon vor dem Laufzeitwechsel. Stromausfall, vollständiger Rollback aller Systemdateien und Wiederaufnahme eines unterbrochenen Updates sind weiterhin praktisch zu prüfen.
 

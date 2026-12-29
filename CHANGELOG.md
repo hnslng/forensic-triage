@@ -2,6 +2,12 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
+## [Unveröffentlicht] – Alpha 91 (in Entwicklung)
+
+- **Python-Pakete nur mit Prüfsumme:** Neuinstallation und Online-Update installieren ausschließlich Wheels, deren SHA-256 in `deploy/requirements.lock` steht. Die Liste ist Teil des signierten Release-Baums. pip wird nicht mehr aus PyPI aktualisiert, nichts wird aus Quellpaketen gebaut. Einzelheiten und Grenzen: `docs/dependencies.md`.
+- **Eine Schnittstelle für privilegierte Aufrufe:** `privileged.py` mit festen Operationen; der Webdienst startet keine Prozesse mehr direkt.
+- **Kein ungeschütztes Parsen:** Ohne Parser-Sandbox werden Archive auch dann nicht analysiert, wenn der Aufrufer kein root ist.
+
 ## [0.2.0-alpha.90] – 2026-12-16
 
 Brückenrelease: Systemmigrationen über die normalen Online- und Offline-Updates und Archivparser ohne root-Rechte. Eine Neuinstallation ist nicht nötig. Einzelheiten: `docs/system-migrations.md`, `docs/security-architecture.md`.

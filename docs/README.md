@@ -8,6 +8,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 
 1. [Installation und Aktualisierung](installation.md)
    - [Signierte Offline-Updates](offline-updates.md)
+   - [Python-Abhängigkeiten und Hashliste](dependencies.md)
 2. [So funktioniert TRIAGE//BOX](how-it-works.md)
 3. [Konfiguration](configuration.md)
 4. [Bedienung und Fallworkflow](operation.md)
