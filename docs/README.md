@@ -24,6 +24,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 ## Technische Unterlagen
 
 - [Architektur](architecture.md)
+- [Root-Helfer (Alpha 91, vorbereitet)](root-helper.md)
 - [Lokale Fallakte und Protokollierung](case-archive.md)
 - [Testplan](test-plan.md)
 - [Inventararchitektur, Checkpoints und Wiederherstellung](inventory-architecture.md)

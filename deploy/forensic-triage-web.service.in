@@ -1,6 +1,10 @@
 [Unit]
 Description=TRIAGE//BOX local operator dashboard
 After=network.target
+# A new version that keeps crashing must not use up the start limit: the updater's last step,
+# starting the previous version again, would be refused. The Alpha 90 updater installs this
+# unit before it switches, so the update from 90 is covered as well.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

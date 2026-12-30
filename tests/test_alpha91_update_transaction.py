@@ -509,3 +509,8 @@ def test_status_is_readable_by_the_dashboard(device, monkeypatch):
     monkeypatch.setenv("FORENSIC_TRIAGE_UPDATE_STATE_FILE", str(device.path(STATUS)))
     shown = web.read_update_status()
     assert shown["state"] == "error" and shown["message"] == "A 'B' $(C) — Ü" and shown["current_version"] == "0.2.0a90"
+
+
+def test_crashing_release_cannot_block_the_start_of_the_previous_one():
+    unit = (Path(__file__).resolve().parents[1] / "deploy/forensic-triage-web.service.in").read_text()
+    assert "\nStartLimitIntervalSec=0\n" in unit.partition("[Service]")[0]

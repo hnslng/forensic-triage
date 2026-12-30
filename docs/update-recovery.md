@@ -18,6 +18,7 @@ Schlägt ein Schritt fehl, führt der Updater den Rückfall sofort aus. Wird er 
 
 - alle Einträge `forensic-triage-*` und `triagebox-*` in `/etc/systemd/system` einschließlich Drop-ins und Aktivierungslinks
 - `/etc/forensic-triage`, nginx-Site und Link, journald-Vorlage, Prüfschlüssel, Laufzeitlink und `.previous`
+- welche eigenen Units (`triagebox-*`) gerade laufen: Hat das Update eine weitere eingeschaltet, etwa den Root-Helfer, wird sie beim Rückfall gestoppt
 - Migrationshistorie; Liste der `triagebox-*`-Benutzer und -Gruppen
 - Eigentümer und Rechte der Einstellungs-, Spool-, Fall- und Ergebnisverzeichnisse (nur des Verzeichnisses selbst)
 
@@ -32,10 +33,11 @@ Das neue Release gilt als gesund, wenn der Hauptprozess des Webdienstes aus dem 
 ## Grenzen
 
 - **Das Update von Alpha 90 auf 91 führt noch der Updater von Alpha 90 aus**, also ohne dieses Journal. Der Schutz gilt ab dem ersten Update, das von Alpha 91 ausgeht.
-- Migrationsschritte außerhalb von `ensure_group`, `ensure_user`, `ensure_directory`, `install_file` und `daemon_reload` deckt die Sicherung nicht ab. Hat ein solcher Schritt begonnen, gibt es keinen automatischen Rückfall; der Webdienst bleibt gestoppt.
+- Migrationsschritte außerhalb von `ensure_group`, `ensure_user`, `ensure_directory`, `install_file`, `install_unit`, `enable_unit` und `daemon_reload` deckt die Sicherung nicht ab. Hat ein solcher Schritt begonnen, gibt es keinen automatischen Rückfall; der Webdienst bleibt gestoppt.
 - Eigentümer ganzer Fall- und Ergebnisbäume werden nicht gesichert (relevant erst für Alpha 92).
 - Nach einem Abbruch kann ein bereits hochgeladenes, signiertes Paket im Spool liegen bleiben. Es wird nur auf Anforderung und nach erneuter Signaturprüfung verwendet und vom nächsten Upload ersetzt.
 - Wurde der Updater mit `SIGKILL` beendet, sperrt seine Anforderungsdatei neue Sichtungen und Updates bis zu 30 Sekunden.
+- Aktualisiert Debian währenddessen `systemd` selbst (`unattended-upgrades`), verlieren wartende `systemctl`-Befehle ihre Verbindung. Das Update läuft weiter; schlägt dadurch ein Schritt fehl, stellt der Updater den alten Stand wieder her.
 - Defekte Datenträger und Speicher, der `fsync` nur vortäuscht (billige SD-Karten), kann Software nicht ausgleichen.
 
 ## Wenn das Gerät „EINGRIFF AM GERÄT ERFORDERLICH“ meldet
