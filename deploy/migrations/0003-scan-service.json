@@ -25,6 +25,15 @@
       "group": "triagebox-scan"
     },
     {
+      "op": "ensure_group",
+      "name": "triagebox-web"
+    },
+    {
+      "op": "ensure_user",
+      "name": "triagebox-web",
+      "group": "triagebox-web"
+    },
+    {
       "op": "install_unit",
       "source": "deploy/migrations/files/triagebox-helper.service",
       "target": "/etc/systemd/system/triagebox-helper.service"
@@ -49,6 +58,11 @@
       "group": "triagebox-scan"
     },
     {
+      "op": "user_exists",
+      "name": "triagebox-web",
+      "group": "triagebox-web"
+    },
+    {
       "op": "unit_matches",
       "source": "deploy/migrations/files/triagebox-helper.service",
       "target": "/etc/systemd/system/triagebox-helper.service"
@@ -63,5 +77,5 @@
       "name": "triagebox-helper.socket"
     }
   ],
-  "recovery": "systemctl disable --now triagebox-helper.socket triagebox-helper.service ausführen und beide Dateien unter /etc/systemd/system durch die Fassung der älteren Version ersetzen oder löschen, danach systemctl daemon-reload. Benutzer triagebox-scan und /var/lib/triagebox-jobs dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
+  "recovery": "systemctl disable --now triagebox-helper.socket triagebox-helper.service ausführen und beide Dateien unter /etc/systemd/system durch die Fassung der älteren Version ersetzen oder löschen, danach systemctl daemon-reload. Die Benutzer triagebox-scan und triagebox-web und /var/lib/triagebox-jobs dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
 }

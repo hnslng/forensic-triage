@@ -60,6 +60,7 @@ SCAN_PROCESSES: dict[str, Any] = {}
 CANCELLED_SCANS: set[str] = set()
 SAVING_DEVICES: set[str] = set()  # capture is over, the partial inventory is being stored
 ACTIVE_SIGHTINGS: set[tuple[str, str]] = set()  # (case key, sighting) handled by a running request
+NO_HELPER = "SYSTEMDIENST ANTWORTET NICHT – AKTION DERZEIT NICHT MÖGLICH"
 OWNED_GUARDS: set[str] = set()  # update guard files this process currently holds itself
 STALE_GUARD_SECONDS = 30.0
 UPDATER_LOCK_FILE = Path("/run/forensic-triage-update.lock")  # as in scripts/update_triagebox.sh
@@ -589,14 +590,22 @@ def power_requested(server: Any) -> bool:
 def update_guard_active(server: Any) -> bool:
     """The guard blocks work while an installation is pending; abandoned guards expire."""
     guard = server.update_guard_file
+    if str(guard) in OWNED_GUARDS:
+        return True
     try:
         age = time.time() - guard.stat().st_mtime
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    if str(guard) in OWNED_GUARDS or age < STALE_GUARD_SECONDS:
+    if age < STALE_GUARD_SECONDS:
         return True
+    helper = helper_client.service_socket()
+    if helper:  # the guard belongs to root; the helper removes it once nobody owns it any more
+        try:
+            return helper_client.update_state(helper)["pending"]
+        except helper_client.HelperError:
+            return True
     states = update_job_states()
     if states.get("install") or states.get("offline") or file_is_locked(UPDATER_LOCK_FILE):
         return True
@@ -708,6 +717,8 @@ def exclusive_refusal(server: Any, *, power: bool) -> str:
         return ("SYSTEMAKTION WÄHREND EINES UPDATES GESPERRT" if power
                 else "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT")
     jobs = update_job_states()
+    if jobs.get("unknown"):
+        return NO_HELPER
     if (any(jobs.values()) if power else jobs.get("install") or jobs.get("offline") or jobs.get("check")):
         return "SYSTEMAKTION WÄHREND EINES UPDATES GESPERRT" if power else "EINE UPDATE-AKTION LÄUFT BEREITS"
     with _locks(server) as locks:
@@ -723,6 +734,10 @@ def claim_update_guard(server: Any) -> str:
         refusal = exclusive_refusal(server, power=False)
         if refusal:
             return refusal
+        if helper_client.service_socket():
+            # Reserved in this process only; the helper writes the guard file when it starts the updater.
+            OWNED_GUARDS.add(str(server.update_guard_file))
+            return ""
         server.update_guard_file.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
         try:
             os.close(os.open(server.update_guard_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -730,6 +745,12 @@ def claim_update_guard(server: Any) -> str:
             return "EINE UPDATE-INSTALLATION WURDE BEREITS ANGEFORDERT"
         OWNED_GUARDS.add(str(server.update_guard_file))
     return ""
+
+
+def give_up_update_guard(server: Any) -> None:
+    """The updater was not started. With the helper, there is no guard file of this process."""
+    if not helper_client.service_socket():
+        server.update_guard_file.unlink(missing_ok=True)
 
 
 def cancel_scan(path: str) -> bool:
@@ -893,6 +914,7 @@ def clear_active_case_session() -> None:
 
 def read_update_status() -> dict[str, str]:
     """Read the root-only updater result without evaluating its shell syntax."""
+    helper = helper_client.service_socket()
     state_file = Path(os.environ.get(
         "FORENSIC_TRIAGE_UPDATE_STATE_FILE", "/var/lib/forensic-triage/update-status.env",
     ))
@@ -901,7 +923,9 @@ def read_update_status() -> dict[str, str]:
         "available_version": "", "current_version": __version__, "updated_at": "",
     }
     try:
-        for line in state_file.read_text(encoding="utf-8").splitlines():
+        text = ((helper_client.last_update_state(helper) or {}).get("status", "") if helper
+                else state_file.read_text(encoding="utf-8"))
+        for line in text.splitlines():
             if "=" not in line:
                 continue
             parsed = shlex.split(line, comments=False, posix=True)
@@ -927,8 +951,21 @@ def read_update_status() -> dict[str, str]:
     return default
 
 
+def refusal_status(exc: Exception, other: HTTPStatus = HTTPStatus.SERVICE_UNAVAILABLE) -> HTTPStatus:
+    """409 if the root helper found a conflicting action, otherwise *other*."""
+    return HTTPStatus.CONFLICT if getattr(exc, "code", "") in helper_client.CONFLICTS else other
+
+
 def update_job_states() -> dict[str, bool]:
     """Return whether a deliberate update worker is currently active."""
+    helper = helper_client.service_socket()
+    if helper:
+        # Without an answer everything counts as running, so nothing conflicting is started.
+        unknown = {"check": True, "install": True, "offline": True}
+        try:
+            return {**unknown, **helper_client.update_state(helper)["jobs"]}
+        except helper_client.HelperError:
+            return {**unknown, "unknown": True}
     states: dict[str, bool] = {}
     for action in ("check", "install", "offline"):
         try:
@@ -1718,9 +1755,10 @@ class TriageHandler(BaseHTTPRequestHandler):
             refusal = exclusive_refusal(self.server, power=True)
             if not refusal:
                 POWER_ACTION_REQUESTED = action
-                marker = _power_marker(self.server)
-                marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                marker.write_text(action + "\n", encoding="utf-8")
+                if not helper_client.service_socket():  # the helper keeps the system locked by itself
+                    marker = _power_marker(self.server)
+                    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    marker.write_text(action + "\n", encoding="utf-8")
         if refusal:
             self._json(HTTPStatus.CONFLICT, {"error": refusal})
             return
@@ -1733,8 +1771,9 @@ class TriageHandler(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError) as exc:
             with ACTIVE_DEVICES_LOCK:
                 POWER_ACTION_REQUESTED = ""
-                _power_marker(self.server).unlink(missing_ok=True)
-            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"SYSTEMAKTION NICHT VERFÜGBAR: {exc}"})
+                if not helper_client.service_socket():
+                    _power_marker(self.server).unlink(missing_ok=True)
+            self._json(refusal_status(exc), {"error": f"SYSTEMAKTION NICHT VERFÜGBAR: {exc}"})
 
     def _post_update(self, action: str) -> None:
         guard_claimed = False
@@ -1759,7 +1798,7 @@ class TriageHandler(BaseHTTPRequestHandler):
         else:
             with ACTIVE_DEVICES_LOCK:
                 jobs = update_job_states()
-                refusal = _system_refusal(self.server) or (
+                refusal = _system_refusal(self.server) or (NO_HELPER if jobs.get("unknown") else "") or (
                     "EINE UPDATE-AKTION LÄUFT BEREITS" if jobs.get("install") or jobs.get("offline") else "")
             if refusal:
                 self._json(HTTPStatus.CONFLICT, {"error": refusal})
@@ -1775,8 +1814,8 @@ class TriageHandler(BaseHTTPRequestHandler):
             status, answer = HTTPStatus.ACCEPTED, {"update": read_update_status(), "action": action}
         except (OSError, subprocess.SubprocessError) as exc:
             if guard_claimed:
-                self.server.update_guard_file.unlink(missing_ok=True)
-            status, answer = HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"}
+                give_up_update_guard(self.server)
+            status, answer = refusal_status(exc), {"error": f"UPDATE-DIENST NICHT VERFÜGBAR: {exc}"}
         finally:
             if guard_claimed:
                 OWNED_GUARDS.discard(str(self.server.update_guard_file))  # now held by the updater
@@ -1836,13 +1875,13 @@ class TriageHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             status, answer = HTTPStatus.BAD_REQUEST, {"error": str(exc)}
         except (OSError, subprocess.SubprocessError) as exc:
-            status, answer = HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"OFFLINE-UPDATE NICHT VERFÜGBAR: {exc}"}
+            status, answer = refusal_status(exc), {"error": f"OFFLINE-UPDATE NICHT VERFÜGBAR: {exc}"}
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
             if guard_claimed:
                 if not worker_started:
-                    self.server.update_guard_file.unlink(missing_ok=True)
+                    give_up_update_guard(self.server)
                 OWNED_GUARDS.discard(str(self.server.update_guard_file))
         self._json(status, answer)
 
@@ -1930,7 +1969,7 @@ class TriageHandler(BaseHTTPRequestHandler):
                 "ejected": True,
             })
         except (OSError, subprocess.SubprocessError) as exc:
-            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Auswerfen fehlgeschlagen: {exc}"})
+            self._json(refusal_status(exc, HTTPStatus.INTERNAL_SERVER_ERROR), {"error": f"Auswerfen fehlgeschlagen: {exc}"})
         except (json.JSONDecodeError, ValueError) as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
@@ -2379,7 +2418,12 @@ def main() -> None:
         raise SystemExit("FORENSIC_TRIAGE_PARSER_SANDBOX ist ein reiner Testschalter; Dienststart verweigert.")
     if args.scan_timeout <= 0 or args.command_timeout <= 0:
         raise SystemExit("Zeitlimits müssen größer als null sein.")
-    _refuse_unready_release()
+    if helper_client.service_socket():
+        # Installed service: the unit has checked the migrations already, with the rights that takes.
+        if os.geteuid() == 0:
+            raise SystemExit("Der Webdienst läuft nie als root; Dienstdatei der installierten Version prüfen.")
+    else:
+        _refuse_unready_release()
     serve(
         args.host, args.port, args.web_root, args.results, args.profile, args.casefiles,
         args.scan_timeout, args.command_timeout,

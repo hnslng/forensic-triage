@@ -12,19 +12,23 @@ ExecStart=/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/root_helper.py
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=20
-# The lock directory is shared with the web service and the updater and must survive a stop.
+# The lock directory is shared with the web service and the updater and must survive a stop. The web
+# service may pass it to reach the activity lock (web_prepare.py), but can neither list nor change it.
 RuntimeDirectory=forensic-triage-locks
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0711
 RuntimeDirectoryPreserve=yes
 UMask=0077
 # Working directories of sightings. They belong to the scan user, so removing them needs DAC_OVERRIDE.
 StateDirectory=triagebox-jobs
-StateDirectoryMode=0700
+# Passage only: each job directory is closed to all but the scan user and its group.
+StateDirectoryMode=0711
 # Measured in DEV: ejecting a medium that is set read-only needs the SCSI command (CAP_SYS_RAWIO).
 # Mounting is not done here but in one broker unit per sighting (docs/scan-service.md).
 CapabilityBoundingSet=CAP_SYS_RAWIO CAP_DAC_OVERRIDE
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The update guard (/run/forensic-triage-update-requested) is created and removed here.
+ReadWritePaths=/run
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateNetwork=yes

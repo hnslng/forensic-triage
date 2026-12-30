@@ -34,7 +34,7 @@ Das neue Release gilt als gesund, wenn der Hauptprozess des Webdienstes aus dem 
 
 - **Das Update von Alpha 90 auf 91 führt noch der Updater von Alpha 90 aus**, also ohne dieses Journal. Der Schutz gilt ab dem ersten Update, das von Alpha 91 ausgeht.
 - Migrationsschritte außerhalb von `ensure_group`, `ensure_user`, `ensure_directory`, `install_file`, `install_unit`, `enable_unit` und `daemon_reload` deckt die Sicherung nicht ab. Hat ein solcher Schritt begonnen, gibt es keinen automatischen Rückfall; der Webdienst bleibt gestoppt.
-- Eigentümer ganzer Fall- und Ergebnisbäume werden nicht gesichert (relevant erst für Alpha 92).
+- Eigentümer ganzer Fall- und Ergebnisbäume werden nicht gesichert. Nach einem Rückfall von Alpha 92 auf 91 können einzelne Dateien dem Benutzer `triagebox-web` gehören; Alpha 91 läuft als root und stört sich nicht daran.
 - Nach einem Abbruch kann ein bereits hochgeladenes, signiertes Paket im Spool liegen bleiben. Es wird nur auf Anforderung und nach erneuter Signaturprüfung verwendet und vom nächsten Upload ersetzt.
 - Wurde der Updater mit `SIGKILL` beendet, sperrt seine Anforderungsdatei neue Sichtungen und Updates bis zu 30 Sekunden.
 - Aktualisiert Debian währenddessen `systemd` selbst (`unattended-upgrades`), verlieren wartende `systemctl`-Befehle ihre Verbindung. Das Update läuft weiter; schlägt dadurch ein Schritt fehl, stellt der Updater den alten Stand wieder her.
@@ -46,11 +46,16 @@ Entschieden am 30. Dezember 2026: Unterstützt werden die **Neuinstallation** vo
 
 ## Von Hand auf die Vorversion zurückkehren
 
-Nur bei abgeschlossenem Update und ohne laufende Sichtung (root):
+Ab Alpha 92 wechselt ein Skript Programm und Dienstdateien zusammen. Es lehnt ab, solange eine Sichtung oder ein Update läuft, und schaltet zurück, wenn die Vorversion nicht startet:
 
 ```bash
-ln -sfn "$(readlink -f /opt/triagebox-current.previous)" /opt/triagebox-current
-systemctl restart forensic-triage-web.service
+sudo /opt/triagebox-current/scripts/return_to_previous.sh
+```
+
+In Alpha 91 selbst (Rückkehr auf eine noch ältere Version, root) genügt es, den Link umzusetzen und den Dienst neu zu starten:
+
+```bash
+ln -sfn "$(readlink -f /opt/triagebox-current.previous)" /opt/triagebox-current && systemctl restart forensic-triage-web.service
 ```
 
 Fälle, Einstellungen und Passphrase bleiben erhalten; das Update lässt sich danach erneut installieren.

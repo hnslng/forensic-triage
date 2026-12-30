@@ -3,11 +3,12 @@
 Every external program that changes device state, mounts, reads raw block devices,
 talks to phones or controls system units is started here and nowhere else. Each
 operation has a fixed name and a fixed argument shape; callers never pass program
-names, free command lines or mount options. In Alpha 91 these functions still run in
-the calling process (the service is root, behaviour unchanged). In Alpha 92 most of
-them move behind the root helper (``triagebox-helper``) or into unprivileged
-sandboxes; the names below are the future helper vocabulary and the boundary that
-``tests/test_alpha91_privileged_boundary.py`` enforces.
+names, free command lines or mount options. ``tests/test_alpha91_privileged_boundary.py``
+enforces this boundary.
+
+The installed web service has no rights (Alpha 92). With ``FORENSIC_TRIAGE_HELPER_SOCKET`` set, ejecting,
+power and update actions are requested from the root helper; there is no way back to doing them here.
+Without that setting (development, tests, command line) they run in the calling process.
 
 Not routed through here, on purpose:
 
@@ -31,7 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from . import medium_access, mobile_service
+from . import helper_client, medium_access, mobile_service
 from .commands import run_command
 
 # Every program name that may only appear in this module (enforced by a test).
@@ -44,6 +45,7 @@ PRIVILEGED_TOOLS = SLEUTHKIT_TOOLS | MOBILE_TOOLS | SYSTEM_TOOLS
 
 UPDATE_ACTIONS = ("check", "install", "offline")
 POWER_ACTIONS = ("reboot", "poweroff")
+THROTTLED = Path("/sys/devices/platform/soc/soc:firmware/get_throttled")
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9._:@/+=,-]{1,200}")
 
 
@@ -148,7 +150,8 @@ def detach_mount(mountpoint: Path | str) -> None:
 def scan_worker_command(base: list[str]) -> list[str]:
     """Start the scan worker in a private mount namespace on Linux so its mounts cannot leak."""
     unshare = shutil.which("unshare")
-    if sys.platform.startswith("linux") and unshare:
+    # Without root there is neither the right to mount nor to create the namespace, so nothing can leak.
+    if sys.platform.startswith("linux") and unshare and os.geteuid() == 0:
         return [unshare, "--mount", "--propagation", "private", "--", *base]
     return list(base)
 
@@ -156,19 +159,31 @@ def scan_worker_command(base: list[str]) -> list[str]:
 # ------------------------------------------------------------------ removable media
 
 def flush_buffers() -> None:
+    if helper_client.service_socket():
+        return  # part of the helper's ejection
     run_command(["sync"])
 
 
 def eject(device: Path | str) -> None:
-    run_command(["/usr/bin/eject", _path(device, device=True)], capture_output=True)
+    node, helper = _path(device, device=True), helper_client.service_socket()
+    if helper:
+        helper_client.ask(helper, "eject", **helper_client.medium(node))
+        return
+    run_command(["/usr/bin/eject", node], capture_output=True)
 
 
 def reactivate_ejected(device: Path | str) -> None:
     """Close the tray / reactivate a software-ejected USB disk."""
-    run_command(["/usr/bin/eject", "-t", _path(device, device=True)], capture_output=True, timeout=2.0)
+    node, helper = _path(device, device=True), helper_client.service_socket()
+    if helper:
+        helper_client.ask(helper, "reactivate", **helper_client.medium(node))
+        return
+    run_command(["/usr/bin/eject", "-t", node], capture_output=True, timeout=2.0)
 
 
 def settle_devices() -> None:
+    if helper_client.service_socket():
+        return  # part of the helper's reactivation
     run_command(["/usr/bin/udevadm", "settle"], capture_output=True, timeout=2.0)
 
 
@@ -178,6 +193,9 @@ def schedule_power_action(action: Literal["reboot", "poweroff"]) -> None:
     """Run reboot/poweroff in a transient unit after 3 s so the HTTP answer still reaches the browser."""
     if action not in POWER_ACTIONS:
         raise PrivilegedRequestError("ungültige Systemaktion")
+    if helper_client.service_socket():
+        helper_client.ask(helper_client.service_socket(), "power", action=action)
+        return
     subprocess.run(
         ["/usr/bin/systemd-run", "--quiet", "--collect", "--unit=triagebox-power-action", "--on-active=3s",
          "/usr/bin/systemctl", "--no-wall", action],
@@ -188,6 +206,9 @@ def schedule_power_action(action: Literal["reboot", "poweroff"]) -> None:
 def start_update_unit(action: str) -> None:
     if action not in UPDATE_ACTIONS:
         raise PrivilegedRequestError("ungültige Update-Aktion")
+    if helper_client.service_socket():
+        helper_client.ask(helper_client.service_socket(), "update", action=action)
+        return
     subprocess.run(["/usr/bin/systemctl", "start", "--no-block", f"forensic-triage-update@{action}.service"],
                    check=True, capture_output=True, text=True, timeout=5)
 
@@ -200,7 +221,13 @@ def update_unit_state(action: str) -> subprocess.CompletedProcess[str]:
 
 
 def power_supply_status() -> str:
-    """Raspberry Pi firmware throttling flags (``vcgencmd get_throttled``)."""
+    """Raspberry Pi firmware throttling flags.
+
+    The kernel offers them to everybody in sysfs; ``vcgencmd`` needs access to ``/dev/vcio``."""
+    try:
+        return f"throttled=0x{int(THROTTLED.read_text(encoding='ascii').strip(), 16):x}"
+    except (OSError, ValueError):
+        pass
     return subprocess.run(["/usr/bin/vcgencmd", "get_throttled"], check=True, capture_output=True,
                           text=True, timeout=2).stdout
 

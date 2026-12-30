@@ -1,49 +1,65 @@
 [Unit]
 Description=TRIAGE//BOX local operator dashboard
-After=network.target
+After=network.target triagebox-helper.socket triagebox-mobile.socket
 # A new version that keeps crashing must not use up the start limit: the updater's last step,
-# starting the previous version again, would be refused. The Alpha 90 updater installs this
-# unit before it switches, so the update from 90 is covered as well.
+# starting the previous version again, would be refused.
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-# The service runs as root (the systemd default). Do NOT add "User=root": combined
-# with the sandboxing below, systemd then drops CAP_SETUID from the effective set
-# and the archive parser can no longer switch to its unprivileged user.
+# The web service has no rights of its own (docs/web-service.md). What needs root is requested from
+# the root helper, phones from the phone service; a sighting runs as triagebox-scan.
+User=triagebox-web
+Group=triagebox-web
+# Finished sightings are read from the job directories of the scan user.
+SupplementaryGroups=triagebox-scan
 WorkingDirectory=@RUNTIME_ROOT@
+# Read by systemd itself; the file stays readable for root only.
 EnvironmentFile=-/etc/forensic-triage/triage.env
-# Phone tools run only in triagebox-mobile.service, never in this root process.
 Environment=FORENSIC_TRIAGE_MOBILE_SOCKET=/run/triagebox-mobile.sock
-# Disks are examined by an unprivileged process that the root helper starts (docs/scan-service.md).
-# With this setting there is no way back to a scan inside this root process.
+# With this setting there is no way back to privileged actions inside this process.
 Environment=FORENSIC_TRIAGE_HELPER_SOCKET=/run/triagebox-helper.sock
-# The Alpha 90 updater writes the system files without forcing them to disk. Do that with the first
-# start of the new release; otherwise a power loss up to 30 s later leaves them empty.
-ExecStartPre=-/usr/bin/sync -f /etc/systemd/system
+Environment=FORENSIC_TRIAGE_OWN_LOCK_DIR=/run/triagebox-web/locks
+RuntimeDirectory=triagebox-web
+RuntimeDirectoryMode=0700
+# An updater of Alpha 90 or 91 may not have forced the system files to disk yet.
+ExecStartPre=-+/usr/bin/sync -f /etc/systemd/system
+# "+": as root. Hands the data directories over and checks the access before the service starts.
+ExecStartPre=+/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/web_prepare.py
 ExecStart=@RUNTIME_ROOT@/.venv/bin/forensic-triage-web --web-root=@RUNTIME_ROOT@/web
+ExecStopPost=-+/usr/bin/rm -f /run/udev/rules.d/70-triagebox-media.rules
 Restart=on-failure
 RestartSec=2
 KillMode=control-group
+# The first start after an update hands over every stored file.
+TimeoutStartSec=300
 TimeoutStopSec=10
-PrivateMounts=true
-# Alpha 87 conservative hardening. The service still runs as root because
-# block-device read-only flags, mounts, eject and power actions need it; the
-# ZIP/ISO parser drops to an unprivileged user (see docs/security-architecture.md).
+UMask=0027
+CapabilityBoundingSet=
+AmbientCapabilities=
 NoNewPrivileges=true
+# Not "strict": the case store may be configured anywhere. Outside its own directories the
+# file permissions keep this user from writing.
+ProtectSystem=full
 PrivateTmp=true
+PrivateMounts=true
+# No disk, no optical drive, no USB device: they can be neither read nor written from here.
+DevicePolicy=closed
+InaccessiblePaths=-/run/usbmuxd -/run/dbus/system_bus_socket -/var/lib/triagebox-mobile
 ProtectKernelModules=true
+ProtectKernelTunables=true
 ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
+RestrictNamespaces=true
 LockPersonality=true
-RestrictNamespaces=~user
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
-UMask=0027
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

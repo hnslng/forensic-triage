@@ -4,6 +4,8 @@ Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semant
 
 ## [Unveröffentlicht] – Alpha 92 (in Entwicklung)
 
+- **Webdienst ohne root:** Die Weboberfläche läuft als eigener Benutzer ohne Sonderberechtigung und ohne Zugriff auf Datenträger, USB und Systemdienste. Auswerfen, Neustart und Update fordert sie beim Root-Helfer an; es gibt keinen Rückfall. Desktop-Automounter werden von USB-Datenträgern ferngehalten. Das Programm muss außerhalb privater Home-Verzeichnisse liegen. Einzelheiten: `docs/web-service.md`.
+- **Rückkehr zur Vorversion per Skript:** `scripts/return_to_previous.sh` wechselt Programm und Dienstdateien gemeinsam.
 - **Sichtung ohne volle Rechte:** Datenträger werden von einem eigenen Benutzer ohne Gerätezugriff und ohne Netz ausgewertet, Sleuth Kit läuft ohne jede Sonderberechtigung und sieht nur das gewählte Medium. Als root läuft nur noch ein kleiner Vermittler, der prüft, schützt und einhängt. Ohne den Root-Helfer wird nicht gesichtet; es gibt keinen Rückfall auf root. Einzelheiten: `docs/scan-service.md`.
 - **Telefon-Dienst getrennt:** `adb` und die iPhone-Werkzeuge laufen nicht mehr als root im Webdienst, sondern in `triagebox-mobile.service` mit eigenem Benutzer, fester Befehlsliste und ohne Netz. Der ADB-Server ist für andere lokale Benutzer nicht mehr erreichbar. Bestätigte Telefone bleiben bestätigt. Einzelheiten: `docs/mobile-service.md`.
 - **Kein ADB-Server aus Tests:** Die bei Installation und Update laufenden Tests starten keine echten Telefonwerkzeuge mehr. Bisher konnte danach ein ADB-Server als root weiterlaufen.

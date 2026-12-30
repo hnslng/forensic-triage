@@ -126,7 +126,8 @@ if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
   (umask 077; printf '%s\n' "$$" >"$GUARD_FILE")
   guard_owned=true
   # New sightings are blocked by the guard now. A running one holds this lock.
-  install -d -m 0700 "$LOCK_DIR"
+  # 0711: the web service passes the directory to reach the activity lock, nothing more.
+  install -d -m 0711 "$LOCK_DIR"
   exec 8>>"$LOCK_DIR/activity.lock"
   if ! flock -w 10 -x 8; then
     failure_message="UPDATE WÄHREND EINER LAUFENDEN SICHTUNG NICHT ZULÄSSIG"

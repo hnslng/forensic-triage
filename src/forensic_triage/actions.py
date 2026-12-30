@@ -8,11 +8,16 @@ is restarted. The updater script takes the same activity lock.
 * ``activity.lock``  shared: any sighting, recovery or ejection; exclusive: update, power
 * ``device-*.lock``  exclusive: one device
 * ``case-*.lock``    shared: sighting, recovery, evaluation; exclusive: removal
+
+Since Alpha 92 the installed service runs without rights. The activity lock then belongs to root: the
+service opens it read-only (enough for ``flock``) and cannot create or replace it. Its other locks concern
+only the service and its workers and lie in its own runtime directory (``FORENSIC_TRIAGE_OWN_LOCK_DIR``).
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 
@@ -46,13 +51,22 @@ class HeldLocks:
     """A set of locks that is acquired step by step and released together."""
 
     def __init__(self, directory: Path) -> None:
-        self.directory = directory
+        own = os.environ.get("FORENSIC_TRIAGE_OWN_LOCK_DIR", "").strip()
+        self.shared = directory if own else None  # directory of root with the activity lock
+        self.directory = Path(own) if own else directory
         self.descriptors: list[int] = []
 
     def acquire(self, name: str, *, shared: bool) -> bool:
         """Non-blocking; ``False`` if another process or action holds a conflicting lock."""
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        descriptor = os.open(self.directory / name, os.O_RDWR | os.O_CREAT, 0o600)
+        if self.shared is not None and name == ACTIVITY_LOCK:
+            try:
+                descriptor = os.open(self.shared / name, os.O_RDONLY)
+            except OSError as exc:
+                logging.error("activity lock is not available: %s", exc)
+                return False
+        else:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            descriptor = os.open(self.directory / name, os.O_RDWR | os.O_CREAT, 0o600)
         if fcntl is not None:
             try:
                 fcntl.flock(descriptor, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)

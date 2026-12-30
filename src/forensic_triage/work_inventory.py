@@ -166,7 +166,8 @@ class WorkInventory:
         if path.exists():
             raise FileExistsError(path)
         connection = cls._connect(path)
-        os.chmod(path, 0o600)
+        # The group is the scan user's own; the web service belongs to it to take the result over.
+        os.chmod(path, 0o640)
         connection.executescript(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
             "CREATE TABLE records (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, slot TEXT NOT NULL, data TEXT NOT NULL);"

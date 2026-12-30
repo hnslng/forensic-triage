@@ -6,7 +6,7 @@ Bis Alpha 91 lief die ganze Sichtung eines Datenträgers als root: Einhängen, S
 
 | Teil | Benutzer | Rechte | Aufgabe |
 |---|---|---|---|
-| Webdienst | root (bis AP9) | – | Auftrag erteilen, Ergebnis in die Fallakte übernehmen |
+| [Webdienst](web-service.md) | `triagebox-web` | keine | Auftrag erteilen, Ergebnis in die Fallakte übernehmen |
 | Root-Helfer (`triagebox-helper`) | root | siehe [Root-Helfer](root-helper.md) | Medium prüfen, sperren, Vermittler starten |
 | Scan-Vermittler (`triagebox-scan-<Auftrag>`) | root | eingeschränkte Capabilities, kein Netz, Datenträger nur lesend | Identität, Schreibschutz, Einhängen, Starten der übrigen Teile |
 | Scan-Prozess (`triagebox-scan-job-<Auftrag>`) | `triagebox-scan` | nur `CAP_DAC_READ_SEARCH`, kein Gerät, kein Netz | Namen und Metadaten lesen, auswerten, Ergebnis schreiben |

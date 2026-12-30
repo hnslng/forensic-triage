@@ -1,6 +1,6 @@
 # Root-Helfer
 
-Der Webdienst soll ohne besondere Rechte laufen und die wenigen Aktionen, die root brauchen, beim Root-Helfer anfordern. Alpha 91 installiert den Helfer ausgeschaltet. Alpha 92 schaltet ihn ein und lässt darüber die [Sichtung von Datenträgern](scan-service.md) laufen. Auswerfen, Neustart und Update führt der Webdienst noch selbst aus, bis er seine Rechte abgibt (AP9).
+Der [Webdienst](web-service.md) läuft ohne besondere Rechte und fordert die wenigen Aktionen, die root brauchen, beim Root-Helfer an: [Sichtung von Datenträgern](scan-service.md), Auswerfen, Neustart und Update. Alpha 91 installiert den Helfer ausgeschaltet, Alpha 92 schaltet ihn ein.
 
 Code: `src/forensic_triage/root_helper.py` (nur Standardbibliothek, keine Importe aus dem Paket). Units: `deploy/migrations/files/triagebox-helper.{socket,service}`, installiert durch die Migration `0001-root-helper`, eingeschaltet durch `0003-scan-service`.
 
@@ -20,14 +20,15 @@ Socket `/run/triagebox-helper.sock`, `SOCK_SEQPACKET`. Eine Verbindung trägt ei
 | `discard_job` | `job_id` | löscht das Verzeichnis eines beendeten Auftrags |
 | `eject`, `reactivate` | `device`, `diskseq`, `size` | `eject --no-unmount` bzw. `eject -t` |
 | `power` | `action`: `reboot`, `poweroff` | nach 3 s, wie bisher über eine transiente Unit |
-| `update` | `action`: `check`, `install`, `offline` | startet nur die vorhandene Update-Unit |
+| `update` | `action`: `check`, `install`, `offline` | legt bei einer Installation die Update-Sperre an und startet nur die vorhandene Update-Unit |
+| `update_state` | – | liefert Statusdatei, laufende Update-Units und ob eine Installation ansteht; ändert nichts, außer eine verwaiste Update-Sperre zu entfernen |
 
 Abgewiesen werden unbekannte, fehlende, zusätzliche und doppelte Felder, Fließkommazahlen, Wahrheitswerte statt Zahlen, ungültiges UTF-8, Übergröße und Deskriptoren. Nur `start_scan` verlangt genau einen, das Ende eines Stream-Sockets; der Helfer liest ihn nicht, sondern reicht ihn weiter. Wer verbindet und schweigt, wird nach 5 s getrennt.
 
 | Fehlercode | Bedeutung |
 |---|---|
 | `E_SCHEMA` | Anfrage hat nicht die feste Form |
-| `E_PEER` | Aufrufer ist nicht der Webdienst (`triagebox-web`, bis AP9 auch root) |
+| `E_PEER` | Aufrufer ist nicht der Webdienst (`triagebox-web`) und nicht root |
 | `E_SYSTEM_DISK` | Datenträger gehört zum laufenden System |
 | `E_NOT_REMOVABLE` | weder USB noch optisch |
 | `E_IDENTITY_CHANGED` | nicht mehr das ausgewählte Medium |
@@ -41,9 +42,9 @@ Unter der Gerätesperre: Kernelname nach festem Muster, `diskseq` und Größe wi
 
 ## Sperren und Audit
 
-Der Helfer nutzt dieselben Sperrdateien wie Webdienst und Updater (`/run/forensic-triage-locks`). Das Verzeichnis muss root gehören und darf für andere nicht beschreibbar sein. Nach einer angenommenen Systemaktion bleibt alles andere 60 s gesperrt.
+Der Helfer nutzt dieselbe Aktivitätssperre wie Webdienst und Updater (`/run/forensic-triage-locks`) und eigene Gerätesperren. Der Webdienst hält seine Geräte- und Fallsperren in `/run/triagebox-web/locks`. Das Verzeichnis muss root gehören und darf für andere nicht beschreibbar sein. Nach einer angenommenen Systemaktion bleibt alles andere 60 s gesperrt.
 
-Jede Anfrage erzeugt eine JSON-Zeile im Journal mit Benutzer, Prozess, Befehl, geprüften Werten und Ergebnis. Ungeprüfte Eingaben werden nicht protokolliert.
+Jede Anfrage außer der laufend wiederholten, erfolgreichen `update_state` erzeugt eine JSON-Zeile im Journal mit Benutzer, Prozess, Befehl, geprüften Werten und Ergebnis. Ungeprüfte Eingaben werden nicht protokolliert.
 
 ```bash
 journalctl -u triagebox-helper -o cat
@@ -51,7 +52,7 @@ journalctl -u triagebox-helper -o cat
 
 ## Rechte
 
-Eigene Unit ohne Netz, schreibgeschütztes Dateisystem, `NoNewPrivileges`, Systemaufruffilter, Datenträger nur lesend. `CAP_DAC_OVERRIDE` braucht er, um Auftragsverzeichnisse des Scan-Benutzers zu löschen, `CAP_SYS_RAWIO` zum Auswerfen: In der DEV-VM gemessen, ist sie bei einem schreibgeschützt gesetzten Medium nötig. Sie erlaubt allerdings beliebige SCSI-Befehle; die Begrenzung auf das Auswerfen liegt hier im Code des Helfers. Eingehängt wird nicht hier, sondern im Vermittler der einzelnen Sichtung.
+Eigene Unit ohne Netz, schreibgeschütztes Dateisystem außer `/run` (Update-Sperre) und den Auftragsverzeichnissen, `NoNewPrivileges`, Systemaufruffilter, Datenträger nur lesend. `CAP_DAC_OVERRIDE` braucht er, um Auftragsverzeichnisse des Scan-Benutzers zu löschen, `CAP_SYS_RAWIO` zum Auswerfen: In der DEV-VM gemessen, ist sie bei einem schreibgeschützt gesetzten Medium nötig. Sie erlaubt allerdings beliebige SCSI-Befehle; die Begrenzung auf das Auswerfen liegt hier im Code des Helfers. Eingehängt wird nicht hier, sondern im Vermittler der einzelnen Sichtung.
 
 ## Einschalten und Rückfall
 

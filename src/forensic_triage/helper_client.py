@@ -11,6 +11,7 @@ import re
 import shutil
 import socket
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ MESSAGES = {
 }
 
 
-class HelperError(RuntimeError):
+class HelperError(OSError):
     """The helper refused or is not available. Nothing is done here with own rights instead."""
 
     def __init__(self, code: str) -> None:
@@ -45,12 +46,13 @@ def service_socket() -> str:
     return os.environ.get(SOCKET_VARIABLE, "").strip()
 
 
-def ask(path: str, command: str, *, descriptor: int | None = None, **fields: Any) -> dict[str, Any]:
+def ask(path: str, command: str, *, descriptor: int | None = None, seconds: float = ANSWER_SECONDS,
+        **fields: Any) -> dict[str, Any]:
     raw = json.dumps({"v": 1, "cmd": command, **fields}).encode()
     ancillary = [] if descriptor is None else [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [descriptor]))]
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as connection:
-            connection.settimeout(ANSWER_SECONDS)
+            connection.settimeout(seconds)
             connection.connect(path)
             connection.sendmsg([raw], ancillary)
             reply = json.loads(connection.recv(16 * 1024) or b"{}")
@@ -60,6 +62,47 @@ def ask(path: str, command: str, *, descriptor: int | None = None, **fields: Any
     if type(reply) is not dict or reply.get("ok") is not True:
         raise HelperError(str(reply.get("error", "E_INTERNAL")) if type(reply) is dict else "E_INTERNAL")
     return reply
+
+
+CONFLICTS = ("E_LOCKED", "E_BUSY")
+STATE_SECONDS = 2.0  # the dashboard must not wait for a helper that is busy with a slow disk
+_STATE_LOCK = threading.Lock()
+_STATE: dict[str, Any] = {}
+
+
+def update_state(path: str, *, max_age: float = 0.0) -> dict[str, Any]:
+    """Update status, running update units and a pending installation. Raises if the helper does not answer."""
+    with _STATE_LOCK:
+        if _STATE.get("path") == path and time.monotonic() - _STATE["at"] < max_age:
+            return _STATE["value"]
+    reply = ask(path, "update_state", seconds=STATE_SECONDS)
+    jobs = reply.get("jobs")
+    value = {"status": str(reply.get("status", "")), "pending": reply.get("pending") is not False,
+             "jobs": {name: jobs.get(name) is not False for name in ("check", "install", "offline")}
+             if type(jobs) is dict else {}}
+    with _STATE_LOCK:
+        _STATE.update(path=path, at=time.monotonic(), value=value)
+    return value
+
+
+def last_update_state(path: str) -> dict[str, Any] | None:
+    """For display only: the current state or, while the helper is busy, the last known one."""
+    try:
+        return update_state(path, max_age=1.0)
+    except HelperError:
+        with _STATE_LOCK:
+            return _STATE.get("value") if _STATE.get("path") == path else None
+
+
+def medium(device: Path | str) -> dict[str, Any]:
+    """Name, connection number and size of a disk as the kernel reports them now."""
+    name = Path(device).name
+    node = Path("/sys/class/block") / name
+    try:
+        return {"device": name, "diskseq": int((node / "diskseq").read_text()),
+                "size": int((node / "size").read_text()) * 512}
+    except (OSError, ValueError) as exc:
+        raise HelperError("E_IDENTITY_CHANGED") from exc
 
 
 def running(path: str, job: str) -> bool:

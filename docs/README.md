@@ -25,6 +25,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 
 - [Architektur](architecture.md)
 - [Root-Helfer](root-helper.md)
+- [Webdienst ohne root (Alpha 92)](web-service.md)
 - [Sichtung ohne volle Rechte (Alpha 92)](scan-service.md)
 - [Telefon-Dienst (Alpha 92)](mobile-service.md)
 - [Alpha 92 – Entwicklungsstand](alpha92-development-status.md)

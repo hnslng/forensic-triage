@@ -33,11 +33,11 @@ Siehe [Systemmigrationen](system-migrations.md): signierte Release-Bäume auch o
 
 ### Weiterhin root (Alpha 92, in Entwicklung)
 
-Webdienst (bis AP9), Root-Helfer, Scan-Vermittler (Mount/Unmount, `blockdev --setro`), Auswurf, Power, Updater. Der Scan-Prozess, `blkid -p` und TSK (`mmls`, `fls`, `fsstat`) laufen ab Alpha 92 ohne root in der [Sichtung ohne volle Rechte](scan-service.md), Telefonwerkzeuge im [Telefon-Dienst](mobile-service.md).
+Root-Helfer, Scan-Vermittler (Mount/Unmount, `blockdev --setro`), Auswurf, Power, Updater. Der Scan-Prozess, `blkid -p` und TSK (`mmls`, `fls`, `fsstat`) laufen ab Alpha 92 ohne root in der [Sichtung ohne volle Rechte](scan-service.md), Telefonwerkzeuge im [Telefon-Dienst](mobile-service.md). Der [Webdienst](web-service.md) hat keine Rechte mehr; vor seinem Start läuft ein kurzer root-Schritt, der ihm seine Verzeichnisse übergibt.
 
 ## Ergänzung Alpha 89: Aktionskoordination und Grenzen
 
-Prüfung und Reservierung konfliktbehafteter Aktionen geschehen unter **einer** Sperre im Webdienst. Jede Reservierung hält zusätzlich Dateisperren (`flock`) unter `/run/forensic-triage-locks/`:
+Prüfung und Reservierung konfliktbehafteter Aktionen geschehen unter **einer** Sperre im Webdienst. Jede Reservierung hält zusätzlich Dateisperren (`flock`) unter `/run/forensic-triage-locks/` (ab Alpha 92 nur noch die Aktivitätssperre; Geräte- und Fallsperren des Webdienstes liegen in `/run/triagebox-web/locks/`, Wächterdatei und Systemaktion verwaltet der Root-Helfer):
 
 | Aktion | Sperren | Abgewiesen, solange |
 |---|---|---|
@@ -174,7 +174,9 @@ Zentrale Prüfung `TriageHandler._guard()` vor jeder Route (`do_GET`, `do_POST`,
 
 ## 5. Privilegien
 
-Der Webdienst läuft weiterhin als **root**. Begründung:
+> **Ab Alpha 92 überholt:** Der Webdienst läuft als `triagebox-web` ohne Rechte, siehe [Webdienst ohne root](web-service.md). Der folgende Text beschreibt den Stand bis Alpha 91.
+
+Der Webdienst läuft bis Alpha 91 als **root**. Begründung:
 - `blockdev --setro` und `mount`/`umount` im privaten Namespace für den Scan-Worker
 - `eject`
 - `systemd-run`/`systemctl` für Power- und Update-Aktionen
@@ -198,7 +200,7 @@ Umgesetzt (konservativ, auf dem Pi **nicht geprüft**):
   8. Inventar
   9. erneute Prüfung auf Fremd-Mounts
 - Bei ext3/ext4 wird zusätzlich `noload`, bei XFS `norecovery` gesetzt, damit kein Journal-Replay stattfindet. Zusätzliche Mountoptionen sind nur aus dieser Liste zulässig.
-- Ein Fremd-Mount, etwa durch einen Desktop-Automounter, bricht die Sichtung ab (`foreign_mount`). Erkennen ist nicht gleich Verhindern: udisks2 bzw. Desktop-Automount muss auf der Box deaktiviert sein. Es wird keine Systemkonfiguration automatisch verändert.
+- Ein Fremd-Mount, etwa durch einen Desktop-Automounter, bricht die Sichtung ab (`foreign_mount`). Erkennen ist nicht gleich Verhindern: udisks2 bzw. Desktop-Automount muss auf der Box deaktiviert sein. Bis Alpha 91 wird keine Systemkonfiguration automatisch verändert; ab Alpha 92 setzt der Webdienst für seine Laufzeit eine udev-Regel, die udisks2 von USB-Datenträgern fernhält.
 - Softwareseitiger Schreibschutz ersetzt keinen unabhängig geprüften Hardware-Schreibblocker. Seit Linux 5.x bricht der Kernel Schreibzugriffe auf Geräte mit `setro` nicht in allen Pfaden hart ab.
 
 ## 7. Netzwerk und HTTPS

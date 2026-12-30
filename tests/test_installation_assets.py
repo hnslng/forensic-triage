@@ -164,11 +164,17 @@ def test_alpha87_web_unlock_is_installed_without_default_credentials() -> None:
     assert tracked == []
 
 
-def test_alpha88_service_keeps_the_capability_to_drop_parser_privileges() -> None:
+def test_alpha92_web_service_has_no_rights() -> None:
     service = (ROOT / "deploy/forensic-triage-web.service.in").read_text(encoding="utf-8")
     directives = [line for line in service.splitlines() if line and not line.startswith("#")]
-    # "User=root" plus sandboxing removes CAP_SETUID (verified on systemd 257).
-    assert not any(line.startswith(("User=", "CapabilityBoundingSet=")) for line in directives)
+    for wanted in ("User=triagebox-web", "Group=triagebox-web", "SupplementaryGroups=triagebox-scan",
+                   "CapabilityBoundingSet=", "AmbientCapabilities=", "NoNewPrivileges=true", "DevicePolicy=closed",
+                   "RestrictNamespaces=true", "SystemCallFilter=@system-service"):
+        assert wanted in directives, wanted
+    assert not any(line.startswith("DeviceAllow=") for line in directives)
+    # As root run: writing to disk, the preparation, and the removal of its udev rule.
+    assert [line.split("=")[1].split("/")[0] for line in directives if line.startswith("Exec") and "+" in line[:20]] \
+        == ["-+", "+", "-+"]
 
 
 def test_alpha87_service_hardening_and_unlock_rate_limit() -> None:

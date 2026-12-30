@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ class FakeHost(rh.Host):
         self.on_run = lambda command: None
         self.started: list[list[str]] = []
         self.active: set[str] = set()
+        self.unit_states = "inactive\n\ninactive\n\nfailed\n"  # check, install, offline
         self.stop_broker = threading.Event()
 
     def device_number(self, path):
@@ -72,7 +74,7 @@ class FakeHost(rh.Host):
         assert timeout > 0
         self.commands.append(command)
         self.on_run(command)
-        return ""
+        return self.unit_states if command[1:2] == ("show",) else ""
 
     # -- building the tree
     def put(self, absolute: str, text: str) -> None:
@@ -151,14 +153,15 @@ def ask(helper: rh.Helper, request) -> str:
 VALID = [message("start_scan", **STICK, scan_id="SICHT-001"),
          message("job_status", job_id="0" * 32), message("cancel_scan", job_id="a" * 32),
          message("eject", **STICK), message("reactivate", **STICK),
-         message("power", action="reboot"), message("update", action="check"), message("discard_job", job_id="b" * 32)]
+         message("power", action="reboot"), message("update", action="check"), message("discard_job", job_id="b" * 32),
+         message("update_state")]
 
 
 # ------------------------------------------------------------------ protocol
 
 def test_command_list_is_the_documented_one():
     assert set(rh.COMMANDS) == {"start_scan", "job_status", "cancel_scan", "discard_job", "eject", "reactivate",
-                                "power", "update"}
+                                "power", "update", "update_state"}
     assert {request["cmd"] for request in VALID} == set(rh.COMMANDS)
     for request in VALID:
         assert rh.parse_request(json.dumps(request).encode()) == request
@@ -384,9 +387,61 @@ def test_failed_power_action_releases_the_lock(helper, host):
 def test_update_starts_only_the_existing_unit_and_not_twice(helper, host, clock):
     assert ask(helper, message("update", action="offline")) == "ok"
     assert host.commands == [("/usr/bin/systemctl", "start", "--no-block", "forensic-triage-update@offline.service")]
+    guard = Path(host.path(rh.DEFAULT_GUARD))
+    assert guard.exists() and stat.S_IMODE(guard.stat().st_mode) == 0o600
+    assert ask(helper, message("update", action="offline")) == "E_LOCKED"  # the guard of the first request
+    guard.unlink()                                                        # as the updater does at its end
     assert ask(helper, message("update", action="offline")) == "E_BUSY"
+    assert not guard.exists()
     clock[0] += rh.REPEAT_SECONDS
     assert ask(helper, message("update", action="offline")) == "ok"
+
+
+def test_check_sets_no_guard_and_a_failed_start_removes_it(helper, host):
+    guard = Path(host.path(rh.DEFAULT_GUARD))
+    assert ask(helper, message("update", action="check")) == "ok" and not guard.exists()
+
+    def broken(command):
+        assert guard.exists()  # nothing new may start between request and updater
+        raise rh.Refused("E_INTERNAL", "systemctl")
+    host.on_run = broken
+    assert ask(helper, message("update", action="install")) == "E_INTERNAL" and not guard.exists()
+
+
+@pytest.mark.parametrize("states, age, pending", [
+    ("inactive\ninactive\ninactive", 5, True), ("inactive\ninactive\ninactive", 60, False),
+    ("inactive\nactivating\ninactive", 60, True), ("inactive\ninactive\nactivating", 60, True),
+    ("activating\ninactive\ninactive", 60, False)])
+def test_abandoned_guard_expires_only_without_an_updater(helper, host, states, age, pending):
+    guard = Path(host.path(rh.DEFAULT_GUARD))
+    guard.write_text("")
+    os.utime(guard, (time.time() - age,) * 2)
+    host.unit_states = states
+    assert state(helper)["pending"] is pending and guard.exists() is pending
+    assert ask(helper, message("power", action="reboot")) == ("E_LOCKED" if pending else "ok")
+
+
+def state(helper):
+    return json.loads(helper.answer(json.dumps(message("update_state")).encode(), channel=None)[0])
+
+
+def test_update_state_reads_a_small_regular_file_of_root_only(helper, host, tmp_path):
+    path = Path(host.path(rh.DEFAULT_STATUS))
+    assert state(helper)["status"] == ""
+    path.parent.mkdir(parents=True)
+    path.write_text("STATE=current\n" + "x" * 9000)
+    answer = state(helper)
+    assert answer["status"].startswith("STATE=current\n") and len(answer["status"]) == rh.MAX_STATUS
+    assert answer["jobs"] == {"check": False, "install": False, "offline": False}
+    path.unlink()
+    (tmp_path / "secret").write_text("geheim")
+    path.symlink_to(tmp_path / "secret")
+    assert state(helper)["status"] == ""
+    path.unlink()
+    os.mkfifo(path)
+    assert state(helper)["status"] == ""
+    host.unit_states = "inactive"
+    assert ask(helper, message("update_state")) == "E_INTERNAL"  # never "nothing is running" by mistake
 
 
 def test_foreign_or_open_lock_directory_is_not_used(helper, host, tmp_path):
@@ -523,7 +578,9 @@ ALLOWED_COMMANDS = re.compile(
     r"/usr/bin/systemd-run --quiet --collect --unit=triagebox-power-action --on-active=3s "
     r"/usr/bin/systemctl --no-wall (reboot|poweroff)|"
     r"/usr/bin/systemctl stop --no-block triagebox-scan-[0-9a-f]{32}\.service|"
-    r"/usr/bin/systemctl start --no-block forensic-triage-update@(check|install|offline)\.service")
+    r"/usr/bin/systemctl start --no-block forensic-triage-update@(check|install|offline)\.service|"
+    r"/usr/bin/systemctl show --property=ActiveState --value forensic-triage-update@check\.service "
+    r"forensic-triage-update@install\.service forensic-triage-update@offline\.service")
 VALUES = [None, True, False, 0, 1, -1, 3, 7, 1024 * 512, 2**63, 1.5, "", "sdb", "sda", "sr0", "sdb1", "../sda", "/dev/sda",
           "reboot", "check", "install", "eject", "a" * 32, "0" * 32, "\x00", "\ud800", "$(id)", "-x", [], {}, ["sdb"],
           {"device": "sdb"}, "x" * 20000]
@@ -568,7 +625,7 @@ def test_fuzzing_never_crashes_and_never_leaves_the_fixed_command_lines(helper, 
         ran = [" ".join(command) for command in host.commands[before:]]
         assert all(ALLOWED_COMMANDS.fullmatch(line) for line in ran), (raw[:200], ran)
         if ran:  # nothing runs without a request that the strict parser accepts as a whole
-            assert rh.parse_request(raw)["cmd"] in {"eject", "reactivate", "power", "update", "cancel_scan"} and result == "ok"
+            assert rh.parse_request(raw)["cmd"] in {"eject", "reactivate", "power", "update", "cancel_scan", "update_state"} and result == "ok"
         clock[0] += rng.choice([0, 1, 30])
         (host.stop_broker.set if rng.random() < 0.3 else host.stop_broker.clear)()
         helper.tick()
@@ -709,7 +766,7 @@ def test_units_are_restrictive_and_enabled_by_the_migration():
                  "CapabilityBoundingSet=CAP_SYS_RAWIO CAP_DAC_OVERRIDE", "DeviceAllow=block-sd r", "DeviceAllow=block-sr r"):
         assert f"\n{line}\n" in service
     assert "ExecStart=/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/root_helper.py\n" in service
-    assert "[Install]" not in service and "SocketMode=0600" in sock and "ListenSequentialPacket=/run/" in sock
+    assert "[Install]" not in service and "SocketGroup=triagebox-web\nSocketMode=0660\n" in sock and "ListenSequentialPacket=/run/" in sock
     migration = json.loads((ROOT / "deploy/migrations/0001-root-helper.json").read_text())
     assert {step["op"] for step in migration["steps"]} == {"install_unit", "daemon_reload"}
     migration = json.loads((ROOT / "deploy/migrations/0003-scan-service.json").read_text())

@@ -88,6 +88,14 @@ if $CHECK_ONLY; then
   exit 0
 fi
 
+# The web service runs as a user without rights and must be able to read the program.
+if ! setpriv --reuid=65534 --regid=65534 --clear-groups \
+    head -c 1 "$PROJECT_ROOT/web/index.html" "$PROJECT_ROOT/src/forensic_triage/web.py" >/dev/null 2>&1; then
+  echo "Der Projektordner ist für andere Benutzer nicht lesbar: $PROJECT_ROOT" >&2
+  echo "Bitte nach /opt/triagebox installieren (nicht in ein privates Home-Verzeichnis) und die Leserechte prüfen." >&2
+  exit 1
+fi
+
 INSTALL_OWNER="$(stat -c '%U' "$PROJECT_ROOT")"
 if ! id "$INSTALL_OWNER" >/dev/null 2>&1; then
   echo "Installationsbenutzer existiert nicht: $INSTALL_OWNER" >&2

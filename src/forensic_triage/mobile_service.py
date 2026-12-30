@@ -249,7 +249,7 @@ def run_tool(args: list[str], seconds: float, environment: dict[str, str]) -> tu
 
 
 def allowed_users() -> set[int]:
-    """Root (the web service until AP9) and the future unprivileged web service."""
+    """Root and the web service."""
     allowed = {0}
     try:
         allowed.add(pwd.getpwnam(WEB_USER).pw_uid)

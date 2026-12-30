@@ -3,8 +3,8 @@
 * The operator passphrase is set **on the device** with
   ``forensic-triage-web-passphrase`` (no default password, nothing in Git,
   no plaintext in configuration). Only a scrypt hash (``hashlib.scrypt``,
-  RFC 7914) with a random salt is stored, mode 0600, by default in
-  ``/etc/forensic-triage/web-auth.json``.
+  RFC 7914) with a random salt is stored, by default in
+  ``/etc/forensic-triage/web-auth.json``: owned by root, readable by the web service, by nobody else.
 * Without a configured passphrase the web API stays locked (fail closed).
 * Sessions are random 256-bit tokens in an ``HttpOnly; SameSite=Strict``
   cookie. The server keeps only their SHA-256, an idle and an absolute
@@ -36,6 +36,7 @@ from typing import Any
 AUTH_FILE_ENV = "FORENSIC_TRIAGE_WEB_AUTH_FILE"
 DEFAULT_AUTH_FILE = Path("/etc/forensic-triage/web-auth.json")
 SESSION_COOKIE = "triage_session"
+SERVICE_GROUP = "triagebox-web"
 MIN_PASSPHRASE_LENGTH = 10
 MAX_PASSPHRASE_LENGTH = 1024
 SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 2**14, 8, 1, 32
@@ -70,11 +71,26 @@ def hash_passphrase(passphrase: str) -> dict[str, Any]:
             "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
+def service_group() -> int | None:
+    """Group of the installed, unprivileged web service; only root can grant it access."""
+    if os.geteuid() != 0:
+        return None
+    import grp
+
+    try:
+        return grp.getgrnam(SERVICE_GROUP).gr_gid
+    except KeyError:
+        return None
+
+
 def write_auth_file(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".web-auth-", dir=path.parent)
     try:
-        os.fchmod(descriptor, 0o600)
+        group = service_group()
+        if group is not None:
+            os.fchown(descriptor, -1, group)
+        os.fchmod(descriptor, 0o600 if group is None else 0o640)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(record, handle)
             handle.flush()
@@ -300,7 +316,7 @@ def passphrase_cli() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     write_auth_file(args.file, record)
-    print(f"Web-Entsperrung gespeichert: {args.file} (nur scrypt-Hash, Modus 0600). "
+    print(f"Web-Entsperrung gespeichert: {args.file} (nur scrypt-Hash, nur für root und den Webdienst lesbar). "
           "Laufende Sitzungen enden beim nächsten Dienstneustart.")
 
 

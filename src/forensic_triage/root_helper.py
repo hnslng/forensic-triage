@@ -1,14 +1,13 @@
-"""Root helper with a fixed command list (in use since Alpha 92 AP8 for sightings of disks).
+"""Root helper with a fixed command list (in use since Alpha 92).
 
-The few actions that need root are requested here over a local socket. The helper assumes that the web service is completely taken over: it
-accepts only the commands in ``COMMANDS``, only values of a fixed shape, and never a path, program,
+The web service runs without any rights and requests the few actions that need root here, over a local
+socket. The helper assumes that the web service is completely taken over: it accepts only the commands in ``COMMANDS``, only values of a fixed shape, and never a path, program,
 option, mount option or environment variable.
 
 One connection carries one request (``SOCK_SEQPACKET``, JSON object, at most 16 KiB) and gets one
 answer: ``{"v": 1, "ok": true, ...}`` or ``{"v": 1, "ok": false, "error": "E_..."}``.
 
-* **Peer:** the user ``triagebox-web`` and, until the web service gives up its rights (AP9), root
-  (``SO_PEERCRED``).
+* **Peer:** the user ``triagebox-web`` and root (``SO_PEERCRED``).
 * **Medium:** kernel name plus ``diskseq`` and size, checked under the device lock; disks of the
   running system, disks in use and disks that are neither USB nor optical are refused.
 * **Locks:** the same lock files as ``actions.py`` and the updater.
@@ -47,6 +46,11 @@ TICK_SECONDS = 5.0
 PEER_USER = "triagebox-web"
 UPDATER_LOCK = "/run/forensic-triage-update.lock"
 DEFAULT_GUARD = "/run/forensic-triage-update-requested"
+DEFAULT_STATUS = "/var/lib/forensic-triage/update-status.env"
+UPDATE_ACTIONS = ("check", "install", "offline")
+# A guard younger than this counts even if no updater is visible yet.
+STALE_GUARD_SECONDS = 30.0
+MAX_STATUS = 4096
 # A granted reboot keeps everything else locked; released if the system is still up afterwards.
 POWER_HOLD_SECONDS = 60.0
 REPEAT_SECONDS = 10.0
@@ -96,6 +100,7 @@ COMMANDS: dict[str, dict[str, Callable[[Any], bool]]] = {
     "reactivate": MEDIUM,
     "power": {"action": _text(r"reboot|poweroff")},
     "update": {"action": _text(r"check|install|offline")},
+    "update_state": {},
 }
 
 
@@ -245,7 +250,7 @@ class Host:
         return True
 
     def allowed_uids(self) -> set[int]:
-        """Root (the web service until AP9) and the unprivileged web service."""
+        """Root (which could do all of this itself) and the web service."""
         uid = self.web_uid()
         return {0} if uid is None else {0, uid}
 
@@ -255,6 +260,49 @@ class Host:
         except KeyError:
             return None
         return uid or None
+
+    def file_age(self, absolute: str) -> float | None:
+        """Seconds since the last change; ``None`` if there is no such file."""
+        try:
+            return time.time() - os.lstat(self.path(absolute)).st_mtime
+        except FileNotFoundError:
+            return None
+
+    def create(self, absolute: str) -> bool:
+        try:
+            os.close(os.open(self.path(absolute), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o600))
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            raise Refused("E_INTERNAL", f"guard: {exc}") from exc
+        return True
+
+    def unlink(self, absolute: str) -> None:
+        try:
+            os.unlink(self.path(absolute))
+        except FileNotFoundError:
+            pass
+
+    def short_text(self, absolute: str) -> str:
+        """Start of a small regular file of root; empty if there is none."""
+        try:
+            descriptor = os.open(self.path(absolute), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            return ""
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                return ""
+            return stream.read(MAX_STATUS).decode("utf-8", "replace")
+
+    def update_jobs(self) -> dict[str, bool]:
+        """Which update units are at work (a running oneshot unit reports "activating")."""
+        states = self.run("/usr/bin/systemctl", "show", "--property=ActiveState", "--value",
+                          *(f"forensic-triage-update@{action}.service" for action in UPDATE_ACTIONS), timeout=5).split()
+        if len(states) != len(UPDATE_ACTIONS):
+            raise Refused("E_INTERNAL", "state of the update units unknown")
+        return {action: state not in ("inactive", "failed") for action, state in zip(UPDATE_ACTIONS, states)}
 
     # -- sightings
     def start(self, command: list[str], channel: int, control: int) -> "subprocess.Popen[bytes]":
@@ -418,6 +466,7 @@ class Helper:
         self.guard = settings.get("FORENSIC_TRIAGE_UPDATE_GUARD_FILE", "").strip() or DEFAULT_GUARD
         self.lock_directory = settings.get("FORENSIC_TRIAGE_LOCK_DIR", "").strip() or \
             os.path.join(os.path.dirname(self.guard), "forensic-triage-locks")
+        self.status = settings.get("FORENSIC_TRIAGE_UPDATE_STATE_FILE", "").strip() or DEFAULT_STATUS
         self.clock = clock
         self.log = log or (lambda line: print(line, flush=True))
         self.last: dict[tuple[str, str], float] = {}
@@ -432,8 +481,29 @@ class Helper:
         """Pending reboot (and, with *update*, a pending or running update)."""
         if self.power or self.host.exists(f"{self.lock_directory}/power-requested"):
             raise Refused("E_LOCKED", "power action pending")
-        if update and (self.host.exists(self.guard) or updater_running(self.host.path(UPDATER_LOCK))):
+        if update and self._update_pending():
             raise Refused("E_LOCKED", "update pending")
+
+    def _update_pending(self) -> bool:
+        """An installation is requested or running. A guard that nobody owns any more is removed."""
+        if updater_running(self.host.path(UPDATER_LOCK)):
+            return True
+        age = self.host.file_age(self.guard)
+        if age is None:
+            return False
+        if age < STALE_GUARD_SECONDS:
+            return True
+        jobs = self.host.update_jobs()
+        if jobs["install"] or jobs["offline"]:
+            return True
+        self.log("abandoned update guard removed")
+        self.host.unlink(self.guard)
+        return False
+
+    def update_state(self, _request: dict[str, Any]) -> dict[str, Any]:
+        """What the dashboard shows about updates; the status file is readable by root only."""
+        return {"status": self.host.short_text(self.status), "jobs": self.host.update_jobs(),
+                "pending": self._update_pending()}
 
     def _not_repeated(self, command: str, action: str) -> None:
         before = self.last.get((command, action))
@@ -558,8 +628,16 @@ class Helper:
         with self._locks() as locks:
             if action != "check":
                 locks.take(ACTIVITY_LOCK, shared=False)
-        # The updater takes this lock itself and refuses if a sighting was quicker.
-        self.host.run("/usr/bin/systemctl", "start", "--no-block", f"forensic-triage-update@{action}.service", timeout=5)
+                # From here on nothing new starts. The updater takes the guard over and removes it at its end.
+                if not self.host.create(self.guard):
+                    raise Refused("E_LOCKED", "update pending")
+        try:
+            self.host.run("/usr/bin/systemctl", "start", "--no-block", f"forensic-triage-update@{action}.service",
+                          timeout=5)
+        except Refused:
+            if action != "check":
+                self.host.unlink(self.guard)
+            raise
         self.last["update", action] = self.clock()
         return {}
 
@@ -570,7 +648,7 @@ class Helper:
             raise Refused("E_SCHEMA", "unexpected descriptor")
         handlers = {"job_status": self.job_status, "cancel_scan": self.cancel_scan, "discard_job": self.discard_job,
                     "eject": self.eject, "reactivate": self.reactivate, "power": self.power_action,
-                    "update": self.update}
+                    "update": self.update, "update_state": self.update_state}
         return handlers[request["cmd"]](request)
 
     def tick(self) -> None:
@@ -634,7 +712,8 @@ class Helper:
         finally:
             for descriptor in descriptors:
                 os.close(descriptor)
-        self.log("audit " + json.dumps({"peer_uid": uid, "peer_pid": pid, **record}, sort_keys=True))
+        if (record.get("cmd"), record["result"]) != ("update_state", "ok"):  # asked for every few seconds
+            self.log("audit " + json.dumps({"peer_uid": uid, "peer_pid": pid, **record}, sort_keys=True))
         if reply:
             try:
                 connection.send(reply)

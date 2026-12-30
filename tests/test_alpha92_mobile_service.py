@@ -335,7 +335,7 @@ def test_units_give_the_service_usb_and_nothing_else():
     # As root run: the preparation and the removal of what it created, nothing else.
     assert [entry.split("=+")[0] for entry in unit if "=+" in entry] == ["ExecStartPre", "ExecStopPost"]
     socket_unit = (UNITS / "triagebox-mobile.socket").read_text(encoding="utf-8").splitlines()
-    assert "SocketMode=0600" in socket_unit and "SocketUser=root" in socket_unit
+    assert {"SocketMode=0660", "SocketUser=root", "SocketGroup=triagebox-web"} <= set(socket_unit)
 
 
 def test_web_service_always_uses_the_phone_service():

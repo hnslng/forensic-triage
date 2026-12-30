@@ -2,7 +2,7 @@
   "format": "triagebox-system-migration-v1",
   "id": "0002-mobile-service",
   "introduced_in": "0.2.0a92",
-  "description": "Richtet den Telefon-Dienst ein: Systembenutzer triagebox-mobile ohne Login, sein Datenverzeichnis und die Units triagebox-mobile.socket und triagebox-mobile.service; der Socket wird eingeschaltet.",
+  "description": "Richtet den Telefon-Dienst ein: Systembenutzer triagebox-mobile und triagebox-web (Webdienst) ohne Login, das Datenverzeichnis des Telefon-Dienstes und die Units triagebox-mobile.socket und triagebox-mobile.service; der Socket wird eingeschaltet.",
   "minimum_installed_version": "0.2.0a91",
   "target_system_generation": 1,
   "backward_compatible": true,
@@ -23,6 +23,15 @@
       "op": "ensure_user",
       "name": "triagebox-mobile",
       "group": "triagebox-mobile"
+    },
+    {
+      "op": "ensure_group",
+      "name": "triagebox-web"
+    },
+    {
+      "op": "ensure_user",
+      "name": "triagebox-web",
+      "group": "triagebox-web"
     },
     {
       "op": "ensure_directory",
@@ -56,6 +65,11 @@
       "group": "triagebox-mobile"
     },
     {
+      "op": "user_exists",
+      "name": "triagebox-web",
+      "group": "triagebox-web"
+    },
+    {
       "op": "directory",
       "path": "/var/lib/triagebox-mobile",
       "owner": "triagebox-mobile",
@@ -77,5 +91,5 @@
       "name": "triagebox-mobile.socket"
     }
   ],
-  "recovery": "systemctl disable --now triagebox-mobile.socket triagebox-mobile.service ausführen, beide Dateien unter /etc/systemd/system löschen und systemctl daemon-reload ausführen. Benutzer und /var/lib/triagebox-mobile dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
+  "recovery": "systemctl disable --now triagebox-mobile.socket triagebox-mobile.service ausführen, beide Dateien unter /etc/systemd/system löschen und systemctl daemon-reload ausführen. Die Benutzer triagebox-mobile und triagebox-web und /var/lib/triagebox-mobile dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
 }

@@ -28,6 +28,7 @@ PROCESS_STARTERS = {
     "scan_broker",        # separate root process per sighting, starts the unprivileged units
     "mobile_service",     # separate process as user triagebox-mobile with a fixed command list
     "update_transaction",  # updater and boot recovery, never imported by the service
+    "web_prepare",        # root step before the start of the web service, never imported by it
 }
 # Literal system tool names allowed outside the gateway.
 TOOL_LITERALS = {
@@ -37,6 +38,7 @@ TOOL_LITERALS = {
     "root_helper": {"eject", "sync", "udevadm", "systemctl", "systemd-run"},
     "scan_broker": {"systemctl", "systemd-run"},
     "mobile_service": {"udevadm"},
+    "web_prepare": {"udevadm"},
     "container_inventory": {"unshare"},
     "scan_attempts": {"umount"},  # word list for classifying error texts, not a command
 }

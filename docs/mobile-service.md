@@ -26,7 +26,7 @@ Socket `/run/triagebox-mobile.sock`, eine JSON-Zeile je Verbindung: `{"v": 1, "c
 | `android_package_details` | `serial`, `package` |
 | `iphone_validate`, `iphone_pair`, `iphone_information`, `iphone_apps`, `iphone_apps_legacy` | `udid` |
 
-Jeder Befehl hat eine feste Höchstdauer, jede Ausgabe höchstens 16 MiB. Zugelassen sind root (der Webdienst bis zu seinem Rechteentzug) und der künftige Benutzer `triagebox-web`. Antwortet der Dienst nicht, meldet die Oberfläche das; **der Webdienst startet die Werkzeuge nie ersatzweise selbst**. `ifuse` wird vom Produkt nicht mehr benutzt und nicht angeboten.
+Jeder Befehl hat eine feste Höchstdauer, jede Ausgabe höchstens 16 MiB. Zugelassen sind root und der Webdienst (`triagebox-web`). Antwortet der Dienst nicht, meldet die Oberfläche das; **der Webdienst startet die Werkzeuge nie ersatzweise selbst**. `ifuse` wird vom Produkt nicht mehr benutzt und nicht angeboten.
 
 Im Journal stehen Kopplung, App-Abfragen und Fehler, ohne Kennungen der Telefone:
 
@@ -45,5 +45,5 @@ Nach einem fehlgeschlagenen Update schaltet der Updater den Dienst ab. Wurde er 
 ## Grenzen
 
 - **Kein `adb` von Hand als root starten.** Dessen Server belegt das Telefon. Der Dienst beendet solche Server nur bei seinem eigenen Start (auch den Rest, den Alpha 91 nach der Installation hinterlässt). Abhilfe: `sudo adb kill-server`.
-- Der Socket von `usbmuxd` bleibt für andere lokale Benutzer erreichbar.
+- Der Socket von `usbmuxd` bleibt für andere lokale Benutzer erreichbar, für den Webdienst nicht.
 - Geprüft mit einem nachgebildeten Android-Telefon, das das ADB-Protokoll über USB spricht. **Nicht geprüft:** echte Android-Telefone, iPhones (Kopplung, App-Liste), Raspberry Pi.
