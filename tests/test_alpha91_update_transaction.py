@@ -90,7 +90,7 @@ PATHS = {
     "directories": ["/opt/settings", "/var/lib/triagebox-spool"], "web_port": 8787, "health_seconds": 0,
     "files": ["/etc/nginx/sites-available/forensic-triage", "/etc/nginx/sites-enabled/forensic-triage",
               "/etc/systemd/journald.conf.d/forensic-triage.conf", "/etc/forensic-triage/offline-update-allowed-signers",
-              STATE, LINK, f"{LINK}.previous"],
+              STATE, LINK, f"{LINK}.previous", f"{LINK}.next"],
 }
 
 
@@ -196,6 +196,25 @@ def test_rollback_restores_files_links_modes_accounts_and_history(device, refere
     assert ("systemctl", "stop", "triagebox-helper.service") in device.calls
     started = [call for call in device.calls if ut.WEB_UNIT in call and call[1] in {"start", "restart"}]
     assert started and all(("--no-block" in call) == (not live) for call in started)
+
+
+def test_prepared_but_unused_runtime_link_is_removed(device, references):
+    begin(device)  # found by the interruption sweep in DEV: power loss between "ln -s" and "mv"
+    device.link(f"{LINK}.next", NEW)
+    settle(device)
+    assert device.lstat(f"{LINK}.next") is None and picture(device) == references[0]
+
+
+def test_updater_saves_every_link_it_creates(device, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ut.Transaction, "begin", lambda _self, paths, *_rest: seen.update(paths))
+    arguments = ["--private", PRIVATE, "begin", "--target", "t", "--target-version", "1", "--previous-version", "0",
+                 "--web-port", "1"]
+    for name, value in (("candidate", NEW), ("runtime-link", LINK), ("config", "/etc/forensic-triage"),
+                        ("signers", "/etc/x"), ("migration-state", STATE), ("status", STATUS)):
+        arguments += [f"--{name}", value]
+    assert ut.main(arguments, device) == 0
+    assert {LINK, f"{LINK}.previous", f"{LINK}.next"} <= set(seen["files"])
 
 
 def test_new_directory_with_data_and_its_account_stay(device):
@@ -435,6 +454,7 @@ def test_every_change_of_the_updater_lies_inside_the_transaction():
 def test_units_connect_recovery_and_web_service():
     unit = ut.recovery_unit(PRIVATE)
     assert f"Before={ut.WEB_UNIT}" in unit and f"RequiredBy={ut.WEB_UNIT}" in unit and "RemainAfterExit=yes" in unit
+    assert "StartLimitIntervalSec=0" in unit.split("[Service]")[0]
     updater = (ROOT / "deploy/forensic-triage-update@.service.in").read_text()
     assert f"ExecStopPost=-/usr/bin/python3 -I {ut.PRIVATE}/recovery/triagebox-update-recovery.py recover --live" in updater
     assert "update_transaction.py\" install-recovery" in (ROOT / "scripts/install_debian.sh").read_text()

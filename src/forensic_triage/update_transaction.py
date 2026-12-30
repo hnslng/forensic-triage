@@ -183,6 +183,8 @@ Description=TRIAGE//BOX recovery of an interrupted update
 Documentation=file:/opt/triagebox-current/docs/update-recovery.md
 After=local-fs.target
 Before={WEB_UNIT} nginx.service forensic-triage-update-check.timer
+# Recovery must never be refused because it was started often.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -699,7 +701,7 @@ def main(argv: list[str] | None = None, system: System | None = None) -> int:
                 "web_port": args.web_port, "health_seconds": args.health_seconds,
                 "files": ["/etc/nginx/sites-available/forensic-triage", "/etc/nginx/sites-enabled/forensic-triage",
                           "/etc/systemd/journald.conf.d/forensic-triage.conf", args.signers, args.migration_state,
-                          args.runtime_link, f"{args.runtime_link}.previous"],
+                          args.runtime_link, f"{args.runtime_link}.previous", f"{args.runtime_link}.next"],
             }
             transaction.begin(paths, args.target, args.previous_version, Path(__file__).read_bytes())
         elif args.command == "mark-switching":
