@@ -34,6 +34,8 @@ Das neue Release gilt als gesund, wenn der Hauptprozess des Webdienstes aus dem 
 - **Das Update von Alpha 90 auf 91 führt noch der Updater von Alpha 90 aus**, also ohne dieses Journal. Der Schutz gilt ab dem ersten Update, das von Alpha 91 ausgeht.
 - Migrationsschritte außerhalb von `ensure_group`, `ensure_user`, `ensure_directory`, `install_file` und `daemon_reload` deckt die Sicherung nicht ab. Hat ein solcher Schritt begonnen, gibt es keinen automatischen Rückfall; der Webdienst bleibt gestoppt.
 - Eigentümer ganzer Fall- und Ergebnisbäume werden nicht gesichert (relevant erst für Alpha 92).
+- Nach einem Abbruch kann ein bereits hochgeladenes, signiertes Paket im Spool liegen bleiben. Es wird nur auf Anforderung und nach erneuter Signaturprüfung verwendet und vom nächsten Upload ersetzt.
+- Wurde der Updater mit `SIGKILL` beendet, sperrt seine Anforderungsdatei neue Sichtungen und Updates bis zu 30 Sekunden.
 - Defekte Datenträger und Speicher, der `fsync` nur vortäuscht (billige SD-Karten), kann Software nicht ausgleichen.
 
 ## Wenn das Gerät „EINGRIFF AM GERÄT ERFORDERLICH“ meldet

@@ -12,7 +12,7 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 | 1 | Zentrale Schnittstelle `privileged.py`, kein ungeschütztes Parsen | **abgeschlossen** |
 | 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release ([Einzelheiten](dependencies.md)) | **abgeschlossen**, Grenzen siehe Risiken |
 | 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | **abgeschlossen** |
-| 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung | offen |
+| 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung ([Einzelheiten](update-recovery.md)) | **abgeschlossen**, Grenzen siehe unten |
 | 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing | offen |
 | 6 | Abnahme Alpha 91 (Update 90 → 91 praktisch nachgewiesen) | offen |
 | 7–11 | Alpha 92: Aktivierung der Privilegientrennung | offen |
@@ -24,6 +24,30 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 - Der Archivparser behandelt einen Aufrufer ohne root nicht mehr als abgesichert. Ohne systemd-Sandbox wird nichts geparst. Unit-Tests nutzen einen ausdrücklichen Testschalter; mit diesem Schalter verweigert der Webdienst den Start. Das alte Parserprotokoll verweigert die Arbeit ohne Rechteabgabe.
 - Korrektur am Alpha-90-Selbsttest der Parser-Sandbox: Leere Mountpunkt-Bäume, die systemd von früheren Läufen im Sandbox-Wurzelverzeichnis hinterlässt, galten als Isolationsfehler, so dass das Ergebnis von früheren Läufen abhing. Akzeptiert werden nur Bäume aus root-eigenen Verzeichnissen ohne Dateien, Links oder Geräte.
 - Betriebsmodell unverändert: Der Dienst läuft weiter als root. Für gültige Eingaben verhalten sich alle Aufrufe wie in Alpha 90.
+
+## Testergebnisse AP4 (Commit `f95b017`)
+
+Prüfling war ein signiertes Testrelease mit einer Migration (Gruppe, Benutzer, Verzeichnis, Konfigurationsdatei). Nach jedem Abbruch wurden rund 100 Systemobjekte mit dem aufgezeichneten alten und neuen Stand verglichen, dazu laufende Version, HTTP-Antwort und Statusanzeige.
+
+| Prüfung | Umgebung | Ergebnis |
+|---|---|---|
+| pytest, darunter simulierter Abbruch vor jeder Dateioperation von Update und Wiederherstellung | macOS | 774 bestanden, 8 übersprungen |
+| CI-Stufe `quick` / `linux` | DEV-VM | **PASS** (774/8) / **PASS** (780/2) |
+| `SIGKILL` vor jedem Schritt des Updaters | DEV-VM, `152d9eb` | 50 von 50 eindeutig alt oder neu |
+| Harter Neustart (sysrq) vor jedem Schritt | DEV-VM, `152d9eb` | 50 von 50 |
+| Abbruch mitten in Sicherung, Migration und Abschluss | DEV-VM, `152d9eb` | 41 von 42; einmal blieb eine temporäre Datei liegen, behoben in `f95b017` |
+| Zweiter harter Neustart während der Wiederherstellung | DEV-VM, `152d9eb` | 12 von 12 |
+| Dichte Wiederholung um die Fundstelle | DEV-VM, `f95b017` | 40 von 40 |
+| Neue Version startet nicht, auch mit nicht rückwärtskompatibler Migration | DEV-VM, `f95b017` | alter Stand vollständig wiederhergestellt |
+
+Vor dem entscheidenden Schreibvorgang ergab sich immer der alte, danach immer der neue Stand.
+
+Durch die Abbruchtests gefunden und behoben: liegengebliebener Link `…-current.next`, systemd-Startlimit für den Wiederherstellungsdienst, temporäre Datei der Migrationshistorie.
+
+**Offen aus AP4:**
+
+- Im ersten Lauf (`2da6611`) lehnte der Updater einmal ein Update mit „WIEDERHERSTELLUNGSDIENST KONNTE NICHT EINGERICHTET WERDEN“ ab. Der alte Stand blieb unverändert. Ursache nicht nachgewiesen (Protokoll war rotiert); das inzwischen aufgehobene Startlimit ist nur eine Vermutung. In über 200 weiteren Updates nicht wieder aufgetreten.
+- Der harte Neustart per sysrq verliert ungeschriebene Daten der VM, aber nicht den Schreibcache des Hosts oder eines Datenträgers. Echter Stromausfall auf Raspberry Pi und SD-Karte ist nicht geprüft.
 
 ## Was AP3 ändert
 
@@ -68,7 +92,7 @@ Der erste Lauf auf `58c0058` schlug fehl: Reguläre Updates brachen ab, wenn der
 | Linux-Stufe, Läufe 2 und 3 | DEV-VM | Fehlschlag: Sandbox-Selbsttest und zwei Root-Tests wegen der zurückgelassenen Mountpunkte (siehe oben). Alle übrigen Schritte grün: 16 USB-Testmedien ohne Abweichung, Images unverändert, Parser-Sandbox unter dem echten Dienst-Sandboxing `SANDBOX OK`. |
 | Linux-Stufe, Lauf 4 (Commit `bcce66a`) | DEV-VM | **PASS**: alle sechs Schritte grün. Root-Tests 712 bestanden / 1 übersprungen (auch aus einer 0700-Kopie wie beim Updater), Sandbox-Selbsttest unter dem echten Dienst-Sandboxing ok, 16 USB-Testmedien ohne Abweichung und unverändert, Gerätezugriff unter systemd-Härtung ok. Lauf auf `bcce66a`; der anschließende Doku-Commit ändert keinen Code. |
 | Raspberry Pi / ARM64-Hardware | – | **nicht geprüft** (vor einer Einsatzfreigabe erforderlich) |
-| Update 90 → 91, Wiederherstellung nach Abbruch | – | **ausstehend** (AP4/AP6) |
+| Update 90 → 91 | – | **ausstehend** (AP6) |
 | Telefone (adb, libimobiledevice, ifuse) mit echten Geräten | – | **ausstehend** |
 
 ## Offene Risiken (Auszug)
