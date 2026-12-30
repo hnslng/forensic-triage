@@ -57,7 +57,7 @@ sudo systemctl restart forensic-triage-web.service
 | `FORENSIC_TRIAGE_UPDATE_REMOTE` | `origin` | Git-Remote für die Release-Prüfung |
 | `FORENSIC_TRIAGE_UPDATE_GIT_ROOT` | `<Projekt>` | dauerhafter Git-Checkout für spätere Online-Updates nach einem Offline-Release |
 | `FORENSIC_TRIAGE_UPDATE_STATE_FILE` | `/var/lib/forensic-triage/update-status.env` | lokaler, root-geschützter Update-Status für das Dashboard |
-| `FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE` | `/var/lib/forensic-triage/offline-update.tbu` | kurzlebiger Übergabepfad eines vollständig empfangenen Offline-Pakets |
+| `FORENSIC_TRIAGE_OFFLINE_UPDATE_FILE` | `/var/lib/triagebox-spool/offline-update.tbu` | kurzlebiger Übergabepfad eines vollständig empfangenen Offline-Pakets. Der frühere Standard `/var/lib/forensic-triage/offline-update.tbu` in bestehenden Konfigurationen wird auf diesen Pfad umgesetzt; die Datei selbst bleibt unverändert |
 | `FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES` | `268435456` | maximale Uploadgröße; nginx begrenzt zusätzlich auf 256 MB |
 | `FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS` | `/etc/forensic-triage/offline-update-allowed-signers` | öffentlicher SSH-Prüfschlüssel, niemals der private Signaturschlüssel |
 | `FORENSIC_TRIAGE_UPDATE_GUARD_FILE` | `/run/forensic-triage-update-requested` | flüchtige Sperre gegen neue Fall-/Scanstarts während einer Installation |

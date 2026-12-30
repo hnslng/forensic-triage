@@ -102,4 +102,4 @@ Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`
 
 ## 8. Exakt nächster Schritt
 
-**AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. Nächster Schritt: **AP3** (getrennte Upload-, Konfigurations- und Migrationsbereiche).
+**AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. **AP3** abgeschlossen (Commit `399c880`). Nächster Schritt: **AP4** (rückfallfähiger Updater mit Journal und Boot-Wiederherstellung).

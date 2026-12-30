@@ -5,6 +5,7 @@ Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semant
 ## [Unveröffentlicht] – Alpha 91 (in Entwicklung)
 
 - **Python-Pakete nur mit Prüfsumme:** Neuinstallation und Online-Update installieren ausschließlich Wheels, deren SHA-256 in `deploy/requirements.lock` steht. Die Liste ist Teil des signierten Release-Baums. pip wird nicht mehr aus PyPI aktualisiert, nichts wird aus Quellpaketen gebaut. Einzelheiten und Grenzen: `docs/dependencies.md`.
+- **Getrennter Upload-Bereich:** Offline-Pakete liegen in `/var/lib/triagebox-spool`. Der Updater arbeitet nur mit einer eigenen geprüften Kopie, folgt dort keinen Links und lehnt ungeschützte Verzeichnisse ab. Ausgelieferte Profile werden mit den Rechten des Eigentümers der Einstellungen angelegt.
 - **Eine Schnittstelle für privilegierte Aufrufe:** `privileged.py` mit festen Operationen; der Webdienst startet keine Prozesse mehr direkt.
 - **Kein ungeschütztes Parsen:** Ohne Parser-Sandbox werden Archive auch dann nicht analysiert, wenn der Aufrufer kein root ist.
 

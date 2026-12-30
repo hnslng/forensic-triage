@@ -11,7 +11,7 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 | 0 | Machbarkeitsproben der Privilegientrennung | **abgeschlossen** (Telefone nur teilweise, ohne echte Geräte) |
 | 1 | Zentrale Schnittstelle `privileged.py`, kein ungeschütztes Parsen | **abgeschlossen** |
 | 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release ([Einzelheiten](dependencies.md)) | **abgeschlossen**, Grenzen siehe Risiken |
-| 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | offen |
+| 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | **abgeschlossen** |
 | 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung | offen |
 | 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing | offen |
 | 6 | Abnahme Alpha 91 (Update 90 → 91 praktisch nachgewiesen) | offen |
@@ -24,6 +24,26 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 - Der Archivparser behandelt einen Aufrufer ohne root nicht mehr als abgesichert. Ohne systemd-Sandbox wird nichts geparst. Unit-Tests nutzen einen ausdrücklichen Testschalter; mit diesem Schalter verweigert der Webdienst den Start. Das alte Parserprotokoll verweigert die Arbeit ohne Rechteabgabe.
 - Korrektur am Alpha-90-Selbsttest der Parser-Sandbox: Leere Mountpunkt-Bäume, die systemd von früheren Läufen im Sandbox-Wurzelverzeichnis hinterlässt, galten als Isolationsfehler, so dass das Ergebnis von früheren Läufen abhing. Akzeptiert werden nur Bäume aus root-eigenen Verzeichnissen ohne Dateien, Links oder Geräte.
 - Betriebsmodell unverändert: Der Dienst läuft weiter als root. Für gültige Eingaben verhalten sich alle Aufrufe wie in Alpha 90.
+
+## Was AP3 ändert
+
+- Drei getrennte Bereiche: **Spool** `/var/lib/triagebox-spool` (Uploads), **Einstellungen** (Profile), **privat** `/var/lib/forensic-triage` und `/etc/forensic-triage` (Status, Historie, Schlüssel; nur root).
+- Root folgt Links nur, solange alle bisherigen Verzeichnisse root gehören. Danach ist jeder Link ein Fehler. Alle Zugriffe laufen über geöffnete Verzeichnisse (`safe_paths.py`).
+- Der Updater kopiert ein Paket einmal in einen privaten Arbeitsbereich und prüft und installiert nur diese Kopie. Vor dem ersten Schreibzugriff prüft er, dass sein Bereich nur von root beschreibbar ist.
+- Ausgelieferte Profile schreibt der Updater mit den Rechten des Eigentümers der Einstellungen.
+- Bestehende Konfigurationen bleiben unverändert, damit ein Rückfall auf Alpha 90 funktioniert; der alte Uploadpfad wird intern umgesetzt.
+
+## Testergebnisse AP3 (Commit `399c880`)
+
+| Prüfung | Umgebung | Ergebnis |
+|---|---|---|
+| pytest | macOS, Python 3.12 | 741 bestanden, 8 übersprungen |
+| CI-Stufe `quick` | DEV-VM, Python 3.11 | **PASS**, 741 bestanden, 8 übersprungen |
+| CI-Stufe `linux` als root | DEV-VM, Debian 13 | **PASS**, 747 bestanden, 2 übersprungen |
+| Link-Angriffe auf den echten Updater (Spool, FIFO, Einstellungen, offener Privatbereich) | DEV-VM, Dienstbenutzer durch `nobody` simuliert | alle abgewiesen, Systemdateien unverändert |
+| Reguläres signiertes Offline-Update mit fremdem Eigentümer der Einstellungen | DEV-VM | installiert |
+
+Der erste Lauf auf `58c0058` schlug fehl: Reguläre Updates brachen ab, wenn der Eigentümer der Einstellungen die Verzeichnisse darüber nicht betreten darf. Behoben in `399c880`; der Angriffstest prüft seither auch den Ablehnungsgrund.
 
 ## Testergebnisse AP2 (Commit `6c981bd`)
 
