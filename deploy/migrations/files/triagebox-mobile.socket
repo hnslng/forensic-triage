@@ -1,0 +1,14 @@
+# TRIAGE//BOX phone service (docs/mobile-service.md)
+[Unit]
+Description=TRIAGE//BOX phone service socket
+
+[Socket]
+ListenStream=/run/triagebox-mobile.sock
+# Root only while the web service is root. AP9 opens it for the group of the unprivileged web service.
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

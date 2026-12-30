@@ -595,7 +595,7 @@ def test_units_are_restrictive_and_not_enabled():
     assert "[Install]" not in service and "SocketMode=0600" in sock and "ListenSequentialPacket=/run/" in sock
     migration = json.loads((ROOT / "deploy/migrations/0001-root-helper.json").read_text())
     assert {step["op"] for step in migration["steps"]} == {"install_unit", "daemon_reload"}
-    assert "health_units" not in json.loads((ROOT / "deploy/release-policy.json").read_text())
+    assert "triagebox-helper.socket" not in json.loads((ROOT / "deploy/release-policy.json").read_text())["health_units"]
     for script in ("install_debian.sh", "update_triagebox.sh"):
         assert "enable --now triagebox-helper" not in (ROOT / "scripts" / script).read_text()
 

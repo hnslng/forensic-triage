@@ -33,7 +33,7 @@ Siehe [Systemmigrationen](system-migrations.md): signierte Release-Bäume auch o
 
 ### Weiterhin root (Alpha 91)
 
-Webdienst, Scan-Worker, Mount/Unmount, `blockdev --setro`, `blkid -p`, TSK (`mmls`, `fls`, `fsstat`), Auswurf, Power, Updater, Telefonwerkzeuge.
+Webdienst, Scan-Worker, Mount/Unmount, `blockdev --setro`, `blkid -p`, TSK (`mmls`, `fls`, `fsstat`), Auswurf, Power, Updater. Telefonwerkzeuge laufen ab Alpha 92 ohne root im [Telefon-Dienst](mobile-service.md).
 
 ## Ergänzung Alpha 89: Aktionskoordination und Grenzen
 
@@ -178,7 +178,6 @@ Der Webdienst läuft weiterhin als **root**. Begründung:
 - `blockdev --setro` und `mount`/`umount` im privaten Namespace für den Scan-Worker
 - `eject`
 - `systemd-run`/`systemctl` für Power- und Update-Aktionen
-- adb/usbmuxd-Zugriffe
 
 Umgesetzt (konservativ, auf dem Pi **nicht geprüft**):
 - `NoNewPrivileges`, `PrivateTmp`, `ProtectKernelModules`/`-Logs`/`ControlGroups`/`Clock`/`Hostname`, `RestrictSUIDSGID`, `RestrictRealtime`, `LockPersonality`, `RestrictNamespaces=~user`, `RestrictAddressFamilies`, `SystemCallArchitectures=native`, `UMask=0027`

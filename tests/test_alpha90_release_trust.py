@@ -182,6 +182,6 @@ def test_shipped_policy_of_this_release_is_valid():
     runner = Runner(root, root / "unused.json", __version__, __version__, None)
     for migration_id in shipped["migrations"]:  # every listed migration exists and is valid
         runner.load(migration_id)
-    # Updaters before generation 2 cannot run migrations; they have to install Alpha 90 first.
-    assert shipped["migrations"] and shipped["minimum_updater_generation"] >= 2
-    assert shipped["minimum_installed_version"] == "0.2.0a90" and shipped["bridge_release"] == "v0.2.0-alpha.90"
+    # Accounts and services are only changed by an updater with journal and boot recovery (Alpha 91).
+    assert shipped["migrations"] and shipped["minimum_updater_generation"] == 3
+    assert shipped["minimum_installed_version"] == "0.2.0a91" and shipped["bridge_release"] == "v0.2.0-alpha.91"

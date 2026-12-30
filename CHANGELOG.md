@@ -2,7 +2,13 @@
 
 Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semantische Versionsnummern; Alpha-Versionen sind nicht für ungeprüften Einsatz bestimmt.
 
-## [Unveröffentlicht] – Alpha 91 (in Entwicklung)
+## [Unveröffentlicht] – Alpha 92 (in Entwicklung)
+
+- **Telefon-Dienst getrennt:** `adb` und die iPhone-Werkzeuge laufen nicht mehr als root im Webdienst, sondern in `triagebox-mobile.service` mit eigenem Benutzer, fester Befehlsliste und ohne Netz. Der ADB-Server ist für andere lokale Benutzer nicht mehr erreichbar. Bestätigte Telefone bleiben bestätigt. Einzelheiten: `docs/mobile-service.md`.
+- **Kein ADB-Server aus Tests:** Die bei Installation und Update laufenden Tests starten keine echten Telefonwerkzeuge mehr. Bisher konnte danach ein ADB-Server als root weiterlaufen.
+- Setzt Alpha 91 voraus (Updater mit Journal und Wiederherstellung).
+
+## [Unveröffentlicht] – Alpha 91 (abgenommen in der DEV-VM)
 
 - **Python-Pakete nur mit Prüfsumme:** Neuinstallation und Online-Update installieren ausschließlich Wheels, deren SHA-256 in `deploy/requirements.lock` steht. Die Liste ist Teil des signierten Release-Baums. pip wird nicht mehr aus PyPI aktualisiert, nichts wird aus Quellpaketen gebaut. Einzelheiten und Grenzen: `docs/dependencies.md`.
 - **Getrennter Upload-Bereich:** Offline-Pakete liegen in `/var/lib/triagebox-spool`. Der Updater arbeitet nur mit einer eigenen geprüften Kopie, folgt dort keinen Links und lehnt ungeschützte Verzeichnisse ab. Ausgelieferte Profile werden mit den Rechten des Eigentümers der Einstellungen angelegt.

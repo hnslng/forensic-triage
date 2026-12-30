@@ -1,0 +1,56 @@
+# TRIAGE//BOX phone service (docs/mobile-service.md). Started by triagebox-mobile.socket only.
+[Unit]
+Description=TRIAGE//BOX phone service (adb, libimobiledevice)
+Requires=triagebox-mobile.socket
+After=triagebox-mobile.socket systemd-udevd.service
+# Restarted together with the web service, so an update or a rollback never leaves old code running.
+PartOf=forensic-triage-web.service
+
+[Service]
+Type=simple
+User=triagebox-mobile
+Group=triagebox-mobile
+# "+": as root, outside the sandbox. The service user may not be able to read the release tree.
+ExecStartPre=+/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/mobile_service.py prepare
+ExecStart=/usr/bin/python3 -I /run/triagebox-mobile-setup/mobile_service.py serve
+ExecStopPost=+/usr/bin/rm -rf /run/triagebox-mobile-setup /run/udev/rules.d/70-triagebox-mobile.rules
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=45
+TimeoutStopSec=10
+KillMode=control-group
+RuntimeDirectory=triagebox-mobile
+RuntimeDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/triagebox-mobile
+InaccessiblePaths=-/var/lib/forensic-triage -/etc/forensic-triage -/var/lib/triagebox-spool
+ProtectHome=yes
+PrivateTmp=yes
+# USB needs no network. It also keeps "phones" on TCP ports of this device out.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+PrivateMounts=yes
+ProtectProc=invisible
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# USB devices only; which of them, decides the udev rule. No disk can be opened.
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+MemoryMax=384M
+TasksMax=96

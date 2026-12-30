@@ -1,0 +1,81 @@
+{
+  "format": "triagebox-system-migration-v1",
+  "id": "0002-mobile-service",
+  "introduced_in": "0.2.0a92",
+  "description": "Richtet den Telefon-Dienst ein: Systembenutzer triagebox-mobile ohne Login, sein Datenverzeichnis und die Units triagebox-mobile.socket und triagebox-mobile.service; der Socket wird eingeschaltet.",
+  "minimum_installed_version": "0.2.0a91",
+  "target_system_generation": 1,
+  "backward_compatible": true,
+  "requires": {
+    "commands": [
+      "useradd",
+      "groupadd",
+      "systemctl"
+    ],
+    "free_mb": 5
+  },
+  "steps": [
+    {
+      "op": "ensure_group",
+      "name": "triagebox-mobile"
+    },
+    {
+      "op": "ensure_user",
+      "name": "triagebox-mobile",
+      "group": "triagebox-mobile"
+    },
+    {
+      "op": "ensure_directory",
+      "path": "/var/lib/triagebox-mobile",
+      "owner": "triagebox-mobile",
+      "group": "triagebox-mobile",
+      "mode": 448
+    },
+    {
+      "op": "install_unit",
+      "source": "deploy/migrations/files/triagebox-mobile.service",
+      "target": "/etc/systemd/system/triagebox-mobile.service"
+    },
+    {
+      "op": "install_unit",
+      "source": "deploy/migrations/files/triagebox-mobile.socket",
+      "target": "/etc/systemd/system/triagebox-mobile.socket"
+    },
+    {
+      "op": "daemon_reload"
+    },
+    {
+      "op": "enable_unit",
+      "name": "triagebox-mobile.socket"
+    }
+  ],
+  "verify": [
+    {
+      "op": "user_exists",
+      "name": "triagebox-mobile",
+      "group": "triagebox-mobile"
+    },
+    {
+      "op": "directory",
+      "path": "/var/lib/triagebox-mobile",
+      "owner": "triagebox-mobile",
+      "group": "triagebox-mobile",
+      "mode": 448
+    },
+    {
+      "op": "unit_matches",
+      "source": "deploy/migrations/files/triagebox-mobile.service",
+      "target": "/etc/systemd/system/triagebox-mobile.service"
+    },
+    {
+      "op": "unit_matches",
+      "source": "deploy/migrations/files/triagebox-mobile.socket",
+      "target": "/etc/systemd/system/triagebox-mobile.socket"
+    },
+    {
+      "op": "unit_active",
+      "name": "triagebox-mobile.socket"
+    }
+  ],
+  "recovery": "systemctl disable --now triagebox-mobile.socket triagebox-mobile.service ausführen, beide Dateien unter /etc/systemd/system löschen und systemctl daemon-reload ausführen. Benutzer und /var/lib/triagebox-mobile dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
+}

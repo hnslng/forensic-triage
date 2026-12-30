@@ -23,6 +23,7 @@ choices); valid inputs behave exactly as the direct calls in Alpha 90 did.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -30,6 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
+from . import mobile_service
 from .commands import run_command
 
 # Every program name that may only appear in this module (enforced by a test).
@@ -199,7 +201,12 @@ def power_supply_status() -> str:
 # ------------------------------------------------------------------ phones
 
 def mobile_tool(args: list[str], *, timeout: float, check: bool = False) -> subprocess.CompletedProcess[str]:
-    """Run one phone tool (adb, libimobiledevice, ifuse) with validated arguments."""
+    """Run one phone tool (adb, libimobiledevice, ifuse) with validated arguments.
+
+    The installed service sets ``FORENSIC_TRIAGE_MOBILE_SOCKET``: the phone service then runs the tool as
+    its own user and offers only its fixed command list. If it does not answer, the call fails; a tool is
+    never started here as root instead. Without the variable (development, tests) the tool runs directly.
+    """
     if not args or args[0] not in MOBILE_TOOLS:
         raise PrivilegedRequestError(f"unbekanntes Telefonwerkzeug: {str(args[:1])[:30]}")
     clean = [args[0]]
@@ -216,7 +223,16 @@ def mobile_tool(args: list[str], *, timeout: float, check: bool = False) -> subp
     except PrivilegedRequestError as exc:
         # A value from a connected (possibly hostile) phone must never become an option of the tool.
         return subprocess.CompletedProcess(clean, 2, "", f"Parameter abgewiesen: {exc}")
-    return run_command(clean, check=check, capture_output=True, timeout=timeout)
+    service = os.environ.get(mobile_service.SOCKET_VARIABLE, "")
+    if not service:
+        return run_command(clean, check=check, capture_output=True, timeout=timeout)
+    request = mobile_service.recognise(clean)
+    if request is None:
+        return subprocess.CompletedProcess(clean, 2, "", "Parameter abgewiesen: vom Telefon-Dienst nicht angeboten")
+    completed = subprocess.CompletedProcess(clean, *mobile_service.call(service, *request))
+    if check:
+        completed.check_returncode()
+    return completed
 
 
 def describe() -> dict[str, Any]:

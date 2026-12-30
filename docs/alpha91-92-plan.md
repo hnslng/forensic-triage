@@ -84,7 +84,7 @@ Alpha 91 bleibt **Systemgeneration 1 und rückwärtskompatibel**: Der Alpha-90-U
 
 ## 6. Migrationen und Wiederherstellung
 
-`0001-root-helper` Helfer-Units, ausgeschaltet (Alpha 91) · danach in Alpha 92: `0002` Benutzer/Gruppen, udev-Regel, Jobverzeichnis, Helfer einschalten · `0003` Mobil-Dienst, `adbkey` · `0004` Eigentümerwechsel mit Journal · `0005` Web-/Scan-Units. Keine neuen Systempakete.
+`0001-root-helper` Helfer-Units, ausgeschaltet (Alpha 91) · in Alpha 92: `0002-mobile-service` Telefon-Dienst mit Benutzer (AP7) · danach `0003` weitere Benutzer/Gruppen, Jobverzeichnis, Helfer einschalten · `0004` Eigentümerwechsel mit Journal · `0005` Web-/Scan-Units. Keine neuen Systempakete.
 
 Neue Operationen bringt der Migrationsrunner aus dem verifizierten Kandidaten selbst mit. Der Alpha-90-Updater stellt nach einem Fehlschlag keine Unit-Dateien wieder her und blockiert bei Systemgeneration 2 den Rückfall.
 

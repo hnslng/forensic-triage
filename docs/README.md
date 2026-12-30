@@ -25,6 +25,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 
 - [Architektur](architecture.md)
 - [Root-Helfer (Alpha 91, vorbereitet)](root-helper.md)
+- [Telefon-Dienst (Alpha 92)](mobile-service.md)
 - [Lokale Fallakte und Protokollierung](case-archive.md)
 - [Testplan](test-plan.md)
 - [Inventararchitektur, Checkpoints und Wiederherstellung](inventory-architecture.md)
