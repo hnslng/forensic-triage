@@ -15,6 +15,9 @@ WorkingDirectory=@RUNTIME_ROOT@
 EnvironmentFile=-/etc/forensic-triage/triage.env
 # Phone tools run only in triagebox-mobile.service, never in this root process.
 Environment=FORENSIC_TRIAGE_MOBILE_SOCKET=/run/triagebox-mobile.sock
+# Disks are examined by an unprivileged process that the root helper starts (docs/scan-service.md).
+# With this setting there is no way back to a scan inside this root process.
+Environment=FORENSIC_TRIAGE_HELPER_SOCKET=/run/triagebox-helper.sock
 # The Alpha 90 updater writes the system files without forcing them to disk. Do that with the first
 # start of the new release; otherwise a power loss up to 30 s later leaves them empty.
 ExecStartPre=-/usr/bin/sync -f /etc/systemd/system

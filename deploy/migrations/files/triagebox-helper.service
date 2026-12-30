@@ -17,9 +17,12 @@ RuntimeDirectory=forensic-triage-locks
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 UMask=0077
+# Working directories of sightings. They belong to the scan user, so removing them needs DAC_OVERRIDE.
+StateDirectory=triagebox-jobs
+StateDirectoryMode=0700
 # Measured in DEV: ejecting a medium that is set read-only needs the SCSI command (CAP_SYS_RAWIO).
-# Alpha 92 adds what mounting needs.
-CapabilityBoundingSet=CAP_SYS_RAWIO
+# Mounting is not done here but in one broker unit per sighting (docs/scan-service.md).
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_DAC_OVERRIDE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

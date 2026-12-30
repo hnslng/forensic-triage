@@ -36,7 +36,8 @@ from .browser_access import JSON, OCTET_STREAM, content_type, validate_content_t
 from .web_auth import SESSION_COOKIE, Credential, LoginThrottle, SessionStore
 from .actions import ACTIVITY_LOCK, HeldLocks, case_lock_name, device_lock_name, file_is_locked, lock_directory
 from . import recovery
-from .work_inventory import WORK_NAME, ScanLock, discard_work_files
+from . import helper_client
+from .work_inventory import JOB_MARKER, WORK_NAME, ScanLock, discard_work_files
 from .device import SafetyError, identity_snapshot, identity_strength
 from .period import validate_period_submission
 from .keywords import PROFILE_ID_PATTERN, list_profiles, load_profile, save_profile
@@ -631,6 +632,8 @@ def _system_refusal(server: Any) -> str:
 
 
 def reserve_scan(server: Any, path: str, case_number: str) -> tuple[Reservation | None, str]:
+    """A disk that the root helper examines is locked by the helper itself, for as long as its units live."""
+    by_helper = bool(helper_client.service_socket()) and path.startswith("/dev/")
     busy = "Dieser Datenträger wird bereits gesichtet oder der Fall wird gerade entfernt."
     with ACTIVE_DEVICES_LOCK:
         refusal = _system_refusal(server)
@@ -641,7 +644,7 @@ def reserve_scan(server: Any, path: str, case_number: str) -> tuple[Reservation 
         locks = _locks(server)
         if not locks.acquire(ACTIVITY_LOCK, shared=True):
             return None, "AKTION WÄHREND EINER SYSTEMAKTION ODER EINES UPDATES GESPERRT"
-        if not (locks.acquire(device_lock_name(path), shared=False)
+        if not ((by_helper or locks.acquire(device_lock_name(path), shared=False))
                 and locks.acquire(case_lock_name(case_key(case_number)), shared=True)
                 and claim_device(path, case_number)):
             locks.release()
@@ -737,6 +740,9 @@ def cancel_scan(path: str) -> bool:
         CANCELLED_SCANS.add(path)
 
     def stop() -> None:
+        if isinstance(process, helper_client.ScanJob):
+            process.cancel()
+            return
         for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 0.0)):
             if process.poll() is not None:
                 return
@@ -796,9 +802,47 @@ def recover_sighting(server: Any, case_number: str, sighting_number: str, operat
     return record, "recovered"
 
 
+def take_over_pending_jobs(server: Any) -> int:
+    """Fetch what scan jobs left behind when this service was interrupted; return how many have to be retried."""
+    helper = helper_client.service_socket()
+    if not helper:
+        return 0
+    retry = 0
+    for marker in helper_client.pending_markers(server.case_store.root):
+        case_number, sighting_number = marker.parents[3].name, marker.parents[1].name
+        with ACTIVE_DEVICES_LOCK:
+            if (case_key(case_number), sighting_number) in ACTIVE_SIGHTINGS:
+                continue
+        job = helper_client.read_marker(marker)
+        if not job:
+            logging.error("unreadable job marker removed: %s", marker)
+            marker.unlink(missing_ok=True)
+            continue
+        reservation, _refusal = reserve_case_work(server, case_number)
+        if reservation is None:
+            retry += 1
+            continue
+        try:
+            if helper_client.finish(helper, job, marker.parent, 0) is None:
+                record_failure(server, case_number, sighting_number, "", "", recovery.OUTCOMES["empty"],
+                               details={"scan_status": "failed", "recovery_status": "empty",
+                                        "interruption_reason": "service_restart"})
+        except helper_client.RefusedResult as exc:
+            logging.error("result of scan job %s refused: %s", job, exc)
+            record_failure(server, case_number, sighting_number, "", "", f"Ergebnis der Sichtung abgelehnt: {exc}",
+                           details={"scan_status": "failed"})
+            helper_client.discard(helper, job, marker.parent)
+        except Exception:
+            logging.exception("scan job %s could not be taken over yet", job)
+            retry += 1
+        finally:
+            reservation.release()
+    return retry
+
+
 def recover_pending_sightings(server: Any) -> int:
     """Handle all work inventories left behind; return how many have to be retried."""
-    retry = 0
+    retry = take_over_pending_jobs(server)
     for result_dir in recovery.pending(server.case_store.root):
         case_number, sighting_number = result_dir.parents[3].name, result_dir.parents[1].name
         with ACTIVE_DEVICES_LOCK:
@@ -2118,7 +2162,7 @@ class TriageHandler(BaseHTTPRequestHandler):
             if not sighting_number or record is not None:
                 return False
             status = "none"
-            for work_file in sorted(self.server.case_store.scan_root(case_number, sighting_number).glob(f"*/{WORK_NAME}")):
+            for work_file in sorted(self.server.case_store.scan_root(case_number, sighting_number).glob(f"[!.]*/{WORK_NAME}")):
                 with ACTIVE_DEVICES_LOCK:
                     SAVING_DEVICES.add(device_path)  # reported until the result is registered
                 record, status = recover_sighting(self.server, case_number, sighting_number, operator,
@@ -2230,6 +2274,9 @@ class TriageHandler(BaseHTTPRequestHandler):
                 CANCELLED_SCANS.discard(device_path)
                 SAVING_DEVICES.discard(device_path)
             reservation.release()
+            if sighting_number and (self.server.case_store.scan_root(case_number, sighting_number) / JOB_MARKER).exists():
+                # The job did not end in time or its result did not fit; it is fetched later.
+                threading.Timer(60.0, recovery_loop, args=(self.server,)).start()
 
     def _post_decision(self, media_id: int) -> None:
         try:

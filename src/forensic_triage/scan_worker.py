@@ -60,6 +60,23 @@ class RecoveryRefused(RuntimeError):
         self.status = status
 
 
+def failure_response(exc: BaseException) -> tuple[dict[str, Any], int]:
+    """What the web service is told about a failed scan, and the exit code of the worker."""
+    if isinstance(exc, (IdentityMismatchError, IdentityInsufficientError, ForeignMountError)):
+        kind = ("foreign_mount" if isinstance(exc, ForeignMountError) else
+                "identity_insufficient" if isinstance(exc, IdentityInsufficientError) else "identity_mismatch")
+        return {"ok": False, "identity_refused": True, "kind": kind,
+                "error": str(exc), "stage": getattr(exc, "stage", None),
+                "mismatches": getattr(exc, "mismatches", None),
+                "evidence_dir": getattr(exc, "result_dir", None)}, 3
+    if isinstance(exc, RecoveryRefused):
+        return {"ok": False, "recovery_status": exc.status, "error": str(exc)}, 4
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return {"ok": False, "timed_out": True,
+                "error": f"Gerätebefehl überschritt sein Zeitlimit von {exc.timeout:g} Sekunden."}, 2
+    return {"ok": False, "error": str(exc)}, 1
+
+
 def main() -> None:
     try:
         request = json.load(sys.stdin)
@@ -67,32 +84,12 @@ def main() -> None:
             raise ValueError("Ungültiger Scanauftrag.")
         result_dir = execute(request)
         print(json.dumps({"ok": True, "result_dir": str(result_dir)}), flush=True)
-    except (IdentityMismatchError, IdentityInsufficientError, ForeignMountError) as exc:
-        traceback.print_exc(file=sys.stderr)
-        print(json.dumps({
-            "ok": False, "identity_refused": True,
-            "kind": {IdentityMismatchError: "identity_mismatch", IdentityInsufficientError: "identity_insufficient",
-                     ForeignMountError: "foreign_mount"}[type(exc)],
-            "error": str(exc), "stage": getattr(exc, "stage", None),
-            "mismatches": getattr(exc, "mismatches", None),
-            "evidence_dir": getattr(exc, "result_dir", None),
-        }, ensure_ascii=False), flush=True)
-        raise SystemExit(3) from exc
-    except RecoveryRefused as exc:
-        print(json.dumps({"ok": False, "recovery_status": exc.status, "error": str(exc)}, ensure_ascii=False), flush=True)
-        raise SystemExit(4) from exc
-    except subprocess.TimeoutExpired as exc:
-        traceback.print_exc(file=sys.stderr)
-        print(json.dumps({
-            "ok": False,
-            "timed_out": True,
-            "error": f"Gerätebefehl überschritt sein Zeitlimit von {exc.timeout:g} Sekunden.",
-        }), flush=True)
-        raise SystemExit(2) from exc
     except Exception as exc:
-        traceback.print_exc(file=sys.stderr)
-        print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
-        raise SystemExit(1) from exc
+        response, code = failure_response(exc)
+        if code != 4:
+            traceback.print_exc(file=sys.stderr)
+        print(json.dumps(response, ensure_ascii=False), flush=True)
+        raise SystemExit(code) from exc
 
 
 if __name__ == "__main__":

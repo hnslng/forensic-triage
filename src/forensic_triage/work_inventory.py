@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - not a POSIX platform
 
 WORK_NAME = "inventory.work.sqlite3"
 LOCK_NAME = "scan.lock"
+JOB_MARKER = "scan-job.json"  # in the scan folder of a sighting whose job is not taken over yet
 WORK_FILES = (WORK_NAME, WORK_NAME + "-wal", WORK_NAME + "-shm", WORK_NAME + "-journal", LOCK_NAME)
 SCHEMA_VERSION = 1
 DEFAULT_BATCH = 1000
@@ -52,7 +53,8 @@ class InventoryStopped(Exception):
 
 def is_work_file(path: Path) -> bool:
     """Working files and half-written artifacts are never part of a snapshot or export."""
-    return path.name in WORK_FILES or path.name.endswith(".partial")
+    return (path.name in WORK_FILES or path.name == JOB_MARKER or path.name.endswith(".partial")
+            or any(part.startswith(".") and part.endswith(".partial") for part in path.parts))
 
 
 def _utc_now() -> str:

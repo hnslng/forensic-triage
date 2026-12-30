@@ -1,34 +1,35 @@
-"""Root helper with a fixed command list (Alpha 91 AP5: prepared, installed, not used yet).
+"""Root helper with a fixed command list (in use since Alpha 92 AP8 for sightings of disks).
 
-From Alpha 92 on the web service has no privileges. The few actions that need root are requested
-here over a local socket. The helper assumes that the web service is completely taken over: it
+The few actions that need root are requested here over a local socket. The helper assumes that the web service is completely taken over: it
 accepts only the commands in ``COMMANDS``, only values of a fixed shape, and never a path, program,
 option, mount option or environment variable.
 
 One connection carries one request (``SOCK_SEQPACKET``, JSON object, at most 16 KiB) and gets one
 answer: ``{"v": 1, "ok": true, ...}`` or ``{"v": 1, "ok": false, "error": "E_..."}``.
 
-* **Peer:** only the user ``triagebox-web`` (``SO_PEERCRED``). Alpha 91 does not create that user, and
-  the socket unit is installed but not enabled: until Alpha 92 every request is refused.
+* **Peer:** the user ``triagebox-web`` and, until the web service gives up its rights (AP9), root
+  (``SO_PEERCRED``).
 * **Medium:** kernel name plus ``diskseq`` and size, checked under the device lock; disks of the
   running system, disks in use and disks that are neither USB nor optical are refused.
 * **Locks:** the same lock files as ``actions.py`` and the updater.
 * **Audit:** one JSON line per request in the journal, without unchecked input.
 
-``start_scan``, ``job_status`` and ``cancel_scan`` are part of the protocol; the scan units follow in
-Alpha 92, so a completely valid ``start_scan`` ends with ``E_NOT_ACTIVE``.
+``start_scan`` brings one descriptor: the channel over which the web service gives its order to the scan
+broker and gets the result (``scan_broker.py``). The helper passes it on unread, together with the locks.
 
 Standard library only, no imports from the package, started with ``python3 -I``.
 """
 
 from __future__ import annotations
 
+import array
 import fcntl
 import hashlib
 import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -61,7 +62,6 @@ ERRORS = {
     "E_LOCKED": "conflicting action is running",
     "E_BUSY": "medium is in use, or the action was repeated too quickly",
     "E_UNKNOWN_JOB": "no such job",
-    "E_NOT_ACTIVE": "command is prepared but not available in this release",
     "E_INTERNAL": "action failed",
 }
 
@@ -86,15 +86,12 @@ def _number(low: int, high: int = 2**63 - 1) -> Callable[[Any], bool]:
     return lambda value: type(value) is int and low <= value <= high
 
 
-def _flag(value: Any) -> bool:
-    return type(value) is bool
-
-
 MEDIUM = {"device": _text(r"sd[a-z]{1,2}|sr[0-9]{1,2}"), "diskseq": _number(1), "size": _number(0)}
 COMMANDS: dict[str, dict[str, Callable[[Any], bool]]] = {
-    "start_scan": {**MEDIUM, "scan_id": _text(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}"), "resume": _flag},
+    "start_scan": {**MEDIUM, "scan_id": _text(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")},
     "job_status": {"job_id": _text(r"[0-9a-f]{32}")},
     "cancel_scan": {"job_id": _text(r"[0-9a-f]{32}")},
+    "discard_job": {"job_id": _text(r"[0-9a-f]{32}")},
     "eject": MEDIUM,
     "reactivate": MEDIUM,
     "power": {"action": _text(r"reboot|poweroff")},
@@ -247,12 +244,40 @@ class Host:
             return True
         return True
 
+    def allowed_uids(self) -> set[int]:
+        """Root (the web service until AP9) and the unprivileged web service."""
+        uid = self.web_uid()
+        return {0} if uid is None else {0, uid}
+
     def web_uid(self) -> int | None:
         try:
             uid = pwd.getpwnam(PEER_USER).pw_uid
         except KeyError:
             return None
         return uid or None
+
+    # -- sightings
+    def start(self, command: list[str], channel: int, control: int) -> "subprocess.Popen[bytes]":
+        """Start the broker unit; its first two descriptors are the channels, its messages go to this journal."""
+        try:
+            return subprocess.Popen(command, stdin=channel, stdout=control, stderr=sys.stderr, env=TOOL_ENV,
+                                    start_new_session=True)
+        except OSError as exc:
+            raise Refused("E_INTERNAL", f"{command[0]}: {exc}") from exc
+
+    def units_active(self, units: list[str]) -> bool:
+        states = self.run("/usr/bin/systemctl", "show", "--property=ActiveState", "--value", *units, timeout=5).split()
+        return len(states) != len(units) or any(state not in ("inactive", "failed") for state in states)
+
+    def remove_tree(self, absolute: str) -> bool:
+        path = self.path(absolute)
+        if not os.path.lexists(path):
+            return False
+        try:
+            shutil.rmtree(path)  # works on descriptors and follows no link
+        except OSError as exc:
+            raise Refused("E_INTERNAL", f"remove: {exc}") from exc
+        return True
 
     # -- programs
     def run(self, *command: str, timeout: float) -> str:
@@ -339,6 +364,49 @@ def updater_running(path: str) -> bool:
         os.close(descriptor)
 
 
+# ------------------------------------------------------------------ sightings
+
+JOBS = "/var/lib/triagebox-jobs"
+MAX_JOBS = 4
+JOB_UNITS = ("scan", "scan-job", "tsk")
+# The broker mounts, sets media read-only and starts the unprivileged units. It never reads file contents.
+BROKER_PROPERTIES = (
+    "PrivateMounts=yes", "PrivateTmp=yes", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+    "ProtectSystem=strict", f"ReadWritePaths=/run {JOBS}", "ProtectHome=read-only", "NoNewPrivileges=yes",
+    # SYS_ADMIN: mount and blockdev --setro. SETUID, SETGID: ntfs-3g. CHOWN: directory of the job.
+    # DAC_READ_SEARCH and FOWNER: enter and set up that directory although it belongs to the scan user.
+    "CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH",
+    "DevicePolicy=closed", "DeviceAllow=block-sd r", "DeviceAllow=block-sr r", "DeviceAllow=/dev/fuse rw",
+    "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes",
+    "ProtectHostname=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes",
+    "LockPersonality=yes", "SystemCallArchitectures=native", "SystemCallFilter=@system-service @mount",
+    "SystemCallErrorNumber=EPERM", "UMask=0077", "MemoryMax=512M", "TasksMax=64", "TimeoutStopSec=5",
+    "RuntimeMaxSec=90000",
+)
+
+
+def job_unit(kind: str, job: str) -> str:
+    return f"triagebox-{kind}-{job}.service"
+
+
+def broker_command(job: str, request: dict[str, Any]) -> list[str]:
+    code = os.path.dirname(os.path.realpath(__file__))
+    release = os.path.dirname(os.path.dirname(code))
+    command = ["/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--service-type=exec",
+               f"--unit={job_unit('scan', job)}", "--description=TRIAGE//BOX Scan-Vermittler"]
+    for item in BROKER_PROPERTIES:
+        command += ["-p", item]
+    return [*command, "--", f"{release}/.venv/bin/python", "-I", f"{code}/scan_broker.py", job, request["device"],
+            str(request["diskseq"]), str(request["size"])]
+
+
+def send_locks(control: socket.socket, descriptors: list[int]) -> None:
+    """Same framing as ``job_channel`` (this file imports nothing from the package)."""
+    raw = json.dumps({"locks": len(descriptors)}).encode()
+    control.sendmsg([len(raw).to_bytes(4, "big") + raw],
+                    [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", descriptors))])
+
+
 # ------------------------------------------------------------------ commands
 
 class Helper:
@@ -354,6 +422,7 @@ class Helper:
         self.log = log or (lambda line: print(line, flush=True))
         self.last: dict[tuple[str, str], float] = {}
         self.power: tuple[Locks, float] | None = None
+        self.jobs: dict[str, subprocess.Popen[bytes]] = {}
 
     # -- common checks
     def _locks(self) -> Locks:
@@ -422,17 +491,52 @@ class Helper:
             self.host.run("/usr/bin/udevadm", "settle", "--timeout=2", timeout=3)
         return self._with_medium(request, action)
 
-    def start_scan(self, request: dict[str, Any]) -> dict[str, Any]:
+    def start_scan(self, request: dict[str, Any], channel: int | None = None) -> dict[str, Any]:
         self._refuse_during(update=True)
+        if channel is None:
+            raise Refused("E_SCHEMA", "channel missing")
+        self._reap()
+        if len(self.jobs) >= MAX_JOBS:
+            raise Refused("E_BUSY", "too many sightings")
+        job = os.urandom(16).hex()
+        with self._locks() as locks:
+            locks.take(ACTIVITY_LOCK, shared=True)
+            locks.take(device_lock_name(f"/dev/{request['device']}"), shared=False)
+            self.medium(request)
+            control, other = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            with control, other:
+                # The broker takes the locks over and holds them until it ends, also if this process restarts.
+                send_locks(control, locks.held)
+                self.jobs[job] = self.host.start(broker_command(job, request), channel, other.fileno())
+        return {"job_id": job}
 
-        def action(_disk: Disk) -> None:
-            raise Refused("E_NOT_ACTIVE")
-        return self._with_medium(request, action)
+    def _reap(self) -> None:
+        for job, process in list(self.jobs.items()):
+            if process.poll() is not None:
+                del self.jobs[job]
+                if process.returncode:
+                    self.log(f"scan {job}: exit {process.returncode}")
 
-    def job_status(self, _request: dict[str, Any]) -> dict[str, Any]:
-        raise Refused("E_UNKNOWN_JOB")
+    def _running(self, job: str) -> bool:
+        self._reap()
+        return job in self.jobs or self.host.units_active([job_unit(kind, job) for kind in JOB_UNITS])
 
-    cancel_scan = job_status
+    def job_status(self, request: dict[str, Any]) -> dict[str, Any]:
+        if self._running(request["job_id"]):
+            return {"state": "running"}
+        return {"state": "ended" if self.host.exists(f"{JOBS}/{request['job_id']}") else "unknown"}
+
+    def cancel_scan(self, request: dict[str, Any]) -> dict[str, Any]:
+        if not self._running(request["job_id"]):
+            raise Refused("E_UNKNOWN_JOB")
+        self.host.run("/usr/bin/systemctl", "stop", "--no-block", job_unit("scan", request["job_id"]), timeout=5)
+        return {}
+
+    def discard_job(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Remove the working directory of an ended job, after the web service took the result over."""
+        if self._running(request["job_id"]):
+            raise Refused("E_LOCKED", "job is running")
+        return {"removed": self.host.remove_tree(f"{JOBS}/{request['job_id']}")}
 
     def power_action(self, request: dict[str, Any]) -> dict[str, Any]:
         self._refuse_during(update=True)
@@ -459,28 +563,35 @@ class Helper:
         self.last["update", action] = self.clock()
         return {}
 
-    def dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
-        handlers = {"start_scan": self.start_scan, "job_status": self.job_status, "cancel_scan": self.cancel_scan,
+    def dispatch(self, request: dict[str, Any], channel: int | None = None) -> dict[str, Any]:
+        if request["cmd"] == "start_scan":
+            return self.start_scan(request, channel)
+        if channel is not None:
+            raise Refused("E_SCHEMA", "unexpected descriptor")
+        handlers = {"job_status": self.job_status, "cancel_scan": self.cancel_scan, "discard_job": self.discard_job,
                     "eject": self.eject, "reactivate": self.reactivate, "power": self.power_action,
                     "update": self.update}
         return handlers[request["cmd"]](request)
 
     def tick(self) -> None:
+        self._reap()
         if self.power and self.clock() >= self.power[1]:
             self.power[0].release()
             self.power = None
 
     # -- one request
-    def answer(self, raw: bytes, *, intact: bool = True) -> tuple[bytes, dict[str, Any]]:
+    def answer(self, raw: bytes, *, intact: bool = True, channel: int | None = None) -> tuple[bytes, dict[str, Any]]:
         """Answer and audit record of one message; never raises for any input."""
         record: dict[str, Any] = {}
         try:
             if not intact:
-                raise Refused("E_SCHEMA", "too large or with descriptors")
+                raise Refused("E_SCHEMA", "too large or with wrong descriptors")
             request = parse_request(raw)
             record = {key: value for key, value in request.items() if key != "v"}
-            reply = {"v": PROTOCOL, "ok": True, **self.dispatch(request)}
+            reply = {"v": PROTOCOL, "ok": True, **self.dispatch(request, channel)}
             record["result"] = "ok"
+            if "job_id" in reply:
+                record["job_id"] = reply["job_id"]
         except Refused as exc:
             reply = {"v": PROTOCOL, "ok": False, "error": exc.code}
             record["result"] = exc.code
@@ -503,19 +614,26 @@ class Helper:
         """Handle one connection: check the peer first, then read at most one message."""
         pid, uid, _gid = struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         connection.settimeout(RECEIVE_SECONDS)
-        allowed = self.host.web_uid()
+        descriptors = array.array("i")
         try:
-            if allowed is None or uid != allowed:
+            if uid not in self.host.allowed_uids():
                 reply = json.dumps({"v": PROTOCOL, "ok": False, "error": "E_PEER"}).encode()
                 record: dict[str, Any] = {"result": "E_PEER"}
                 self._discard(connection)
             else:
-                # No buffer for ancillary data: the kernel discards descriptors and sets MSG_CTRUNC.
-                raw, _ancillary, flags, _address = connection.recvmsg(MAX_REQUEST + 1)
-                reply, record = self.answer(raw, intact=len(raw) <= MAX_REQUEST and not
-                                            flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+                # Room for one descriptor; the kernel discards more and sets MSG_CTRUNC.
+                raw, ancillary, flags, _address = connection.recvmsg(MAX_REQUEST + 1, socket.CMSG_LEN(4))
+                for level, kind, payload in ancillary:
+                    if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                        descriptors.frombytes(payload[: len(payload) - len(payload) % descriptors.itemsize])
+                intact = len(raw) <= MAX_REQUEST and not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) and \
+                    (not descriptors or (len(descriptors) == 1 and is_stream_socket(descriptors[0])))
+                reply, record = self.answer(raw, intact=intact, channel=descriptors[0] if descriptors else None)
         except OSError as exc:
             reply, record = b"", {"result": "no request", "detail": type(exc).__name__}
+        finally:
+            for descriptor in descriptors:
+                os.close(descriptor)
         self.log("audit " + json.dumps({"peer_uid": uid, "peer_pid": pid, **record}, sort_keys=True))
         if reply:
             try:
@@ -555,6 +673,17 @@ def unprotected_component(path: str, peer: int | None) -> str:
         if current == "/":
             return ""
         current = os.path.dirname(current)
+
+
+def is_stream_socket(descriptor: int) -> bool:
+    if not stat.S_ISSOCK(os.fstat(descriptor).st_mode):
+        return False  # the socket class would not close the copy of anything else
+    try:
+        with socket.socket(fileno=os.dup(descriptor)) as probe:
+            return probe.family == socket.AF_UNIX and probe.type == socket.SOCK_STREAM and \
+                not probe.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+    except OSError:
+        return False
 
 
 def activated_socket() -> socket.socket:

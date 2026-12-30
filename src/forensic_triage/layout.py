@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import privileged
+from . import medium_access, privileged
 from .device import SafetyError
 
 # blkid type -> prefixes of the TSK "File System Type" that confirm it
@@ -64,6 +64,8 @@ def probe_signatures(device: Path) -> dict[str, Any]:
 
 def direct_filesystem(device: Path) -> str:
     """Return the blkid filesystem type of a partitionless disk or raise."""
+    if medium_access.ACTIVE is not None:
+        return medium_access.ACTIVE.direct_filesystem()
     found = probe_signatures(device)
     if found["exit"] == 8:
         raise UnsupportedLayoutError("ambiguous", "Widersprüchliche Signaturen auf dem Datenträger; keine sichere Interpretation.")

@@ -11,9 +11,11 @@
   ],
   "migrations": [
     "0001-root-helper",
-    "0002-mobile-service"
+    "0002-mobile-service",
+    "0003-scan-service"
   ],
   "health_units": [
-    "triagebox-mobile.socket"
+    "triagebox-mobile.socket",
+    "triagebox-helper.socket"
   ]
 }

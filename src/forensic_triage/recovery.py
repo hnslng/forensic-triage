@@ -31,7 +31,7 @@ OUTCOMES = {
 def pending(casefiles_root: Path) -> list[Path]:
     """Result directories that still carry a work inventory."""
     found = []
-    for path in sorted(casefiles_root.glob(f"*/media/*/scans/*/{WORK_NAME}")):
+    for path in sorted(casefiles_root.glob(f"*/media/*/scans/[!.]*/{WORK_NAME}")):
         relative = path.relative_to(casefiles_root)
         current = casefiles_root
         if any((current := current / part).is_symlink() for part in relative.parts):

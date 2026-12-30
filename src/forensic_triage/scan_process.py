@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from . import privileged
+from . import helper_client, job_channel, privileged
 
 
 class ScanProcessError(RuntimeError):
@@ -71,6 +71,10 @@ def run_isolated_scan(
     pass_fds: tuple[int, ...] = (),
 ) -> Path:
     """Run one complete scan outside the web process and enforce its deadline."""
+    helper = helper_client.service_socket()
+    if helper and request.get("scan_kind") == "block":
+        return _run_helper_scan(helper, request, timeout_seconds=timeout_seconds,
+                                command_timeout_seconds=command_timeout_seconds, on_start=on_start)
     environment = os.environ.copy()
     environment["FORENSIC_TRIAGE_COMMAND_TIMEOUT_SECONDS"] = str(command_timeout_seconds)
     process = subprocess.Popen(
@@ -99,27 +103,92 @@ def run_isolated_scan(
             "Medium abziehen, neu verbinden und erst dann erneut versuchen."
         ) from exc
 
-    response: dict[str, Any] = {}
+    response = _last_response(stdout)
+    if response.get("ok") and process.returncode == 0:
+        result_dir = Path(str(response.get("result_dir", "")))
+        if not result_dir.is_dir():
+            raise ScanProcessError("Scanner-Worker meldete kein vollständiges Ergebnisverzeichnis.")
+        return result_dir
+    raise _failure(response, stderr.strip())
+
+
+def _last_response(stdout: str) -> dict[str, Any]:
     for line in reversed(stdout.splitlines()):
         try:
             candidate = json.loads(line)
         except json.JSONDecodeError:
             continue
         if isinstance(candidate, dict):
-            response = candidate
-            break
+            return candidate
+    return {}
+
+
+def _failure(response: dict[str, Any], detail: str = "") -> ScanProcessError:
+    """The error for a worker's answer that is not a success."""
     if response.get("timed_out"):
-        raise ScanTimeoutError(
+        return ScanTimeoutError(
             f"{response.get('error')} Medium abziehen, neu verbinden und erst dann erneut versuchen."
         )
     if response.get("identity_refused"):
-        raise ScanIdentityError(response)
-    if process.returncode != 0 or not response.get("ok"):
-        detail = str(response.get("error") or stderr.strip() or "Scanner-Worker fehlgeschlagen.")
-        error = ScanProcessError(detail)
-        error.recovery_status = response.get("recovery_status")
-        raise error
-    result_dir = Path(str(response.get("result_dir", "")))
-    if not result_dir.is_dir():
-        raise ScanProcessError("Scanner-Worker meldete kein vollständiges Ergebnisverzeichnis.")
+        return ScanIdentityError(response)
+    error = ScanProcessError(str(response.get("error") or detail or "Scanner-Worker fehlgeschlagen."))
+    error.recovery_status = response.get("recovery_status")
+    return error
+
+
+STOP_SECONDS = 20.0
+# Settings of the installation that the scan process may know (the broker checks the names again).
+SCAN_SETTINGS = tuple("FORENSIC_TRIAGE_" + name for name in (
+    "CHECKPOINT_RECORDS", "CHECKPOINT_SECONDS", "CONTAINER_INDEX_SECONDS", "CONTAINER_MAX_ENTRIES",
+    "CONTAINER_MAX_FILES", "CONTAINER_MAX_TOTAL_ENTRIES", "MIN_FREE_MB", "PARSER_MEMORY_MB"))
+
+
+def scan_settings(command_timeout_seconds: float) -> dict[str, str]:
+    return {"FORENSIC_TRIAGE_COMMAND_TIMEOUT_SECONDS": str(command_timeout_seconds),
+            **{name: os.environ[name] for name in SCAN_SETTINGS if os.environ.get(name)}}
+
+
+def _run_helper_scan(helper: str, request: dict[str, Any], *, timeout_seconds: float, command_timeout_seconds: float,
+                     on_start: Callable[[Any], None] | None) -> Path:
+    """Sighting of a disk by the unprivileged scan process. There is no fallback to this process."""
+    results_root = Path(request["results_root"])
+    order = {key: value for key, value in request.items() if key not in ("results_root", "profile_path")}
+    order.update(timeout_seconds=timeout_seconds, settings=scan_settings(command_timeout_seconds))
+    try:
+        job = helper_client.ScanJob(helper, order, results_root)
+    except helper_client.HelperError as exc:
+        if exc.code == "E_IDENTITY_CHANGED":
+            raise ScanIdentityError({"error": str(exc), "stage": "helfer"}) from exc
+        raise ScanProcessError(str(exc)) from exc
+    except OSError as exc:
+        raise ScanProcessError(f"Sichtung konnte nicht gestartet werden: {exc}") from exc
+    if on_start is not None:
+        on_start(job)
+    timed_out = False
+    try:
+        response = job.wait(timeout_seconds + 5)
+    except TimeoutError:
+        timed_out, response = True, {}
+        job.cancel()
+    except (job_channel.ChannelError, OSError) as exc:
+        response = {"ok": False, "stopped": True, "error": f"Sichtung unerwartet beendet: {exc}"}
+    try:
+        # Also after a failure: a partial inventory is kept, and technical evidence of a refusal too.
+        result_dir = helper_client.finish(helper, job.job, results_root, STOP_SECONDS)
+    except (helper_client.HelperError, OSError, ValueError) as exc:
+        if timed_out:
+            raise ScanTimeoutError(
+                f"Zeitlimit von {timeout_seconds:g} Sekunden überschritten. Der Kernel wartet weiterhin auf das Medium. "
+                "Medium abziehen, neu verbinden und erst dann erneut versuchen.") from exc
+        raise ScanProcessError(f"Ergebnis der Sichtung konnte nicht übernommen werden: {exc}") from exc
+    if timed_out or response.get("stopped"):
+        raise ScanTimeoutError(
+            (f"Zeitlimit von {timeout_seconds:g} Sekunden überschritten. " if timed_out else "Sichtung abgebrochen. ")
+            + "Medium abziehen, neu verbinden und erst dann erneut versuchen.")
+    if response.get("ok") is not True:
+        if response.get("evidence_dir"):
+            response["evidence_dir"] = str(result_dir) if result_dir else None
+        raise _failure(response)
+    if result_dir is None or result_dir.name != response.get("result"):
+        raise ScanProcessError("Scanprozess meldete kein vollständiges Ergebnisverzeichnis.")
     return result_dir

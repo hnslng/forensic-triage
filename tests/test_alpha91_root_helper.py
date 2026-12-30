@@ -1,4 +1,4 @@
-"""Alpha 91 AP5: the root helper refuses everything except its fixed commands.
+"""The root helper refuses everything except its fixed commands (Alpha 91 AP5, sightings since Alpha 92).
 
 The updater runs these tests as root on real devices: they use a private system tree only and never
 touch a real disk, lock, unit or socket path.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from forensic_triage import actions, privileged
+from forensic_triage import actions, job_channel, privileged
 from forensic_triage import root_helper as rh
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,12 +35,38 @@ class FakeHost(rh.Host):
         self.nodes: dict[str, str] = {}
         self.uid: int | None = os.getuid()
         self.on_run = lambda command: None
+        self.started: list[list[str]] = []
+        self.active: set[str] = set()
+        self.stop_broker = threading.Event()
 
     def device_number(self, path):
         return self.nodes.get(path, "")
 
-    def web_uid(self):
-        return self.uid
+    def allowed_uids(self):
+        return set() if self.uid is None else {self.uid}
+
+    def start(self, command, channel, control):
+        """A broker that takes the locks over and runs until it is told to end."""
+        self.started.append(command)
+        control = socket.socket(fileno=os.dup(control))
+        control.settimeout(20)
+        message, locks = job_channel.receive(control, limit=4096, max_fds=8)
+        control.close()
+        assert message == {"locks": 2} and len(locks) == 2
+        host = self
+
+        class Process:
+            returncode = None
+
+            def poll(self):
+                if host.stop_broker.is_set():
+                    job_channel.close_all(locks)
+                    self.returncode = 0
+                return self.returncode
+        return Process()
+
+    def units_active(self, units):
+        return bool(self.active & set(units))
 
     def run(self, *command, timeout):
         assert timeout > 0
@@ -116,21 +142,23 @@ def message(command: str, **fields) -> dict:
 def ask(helper: rh.Helper, request) -> str:
     """Error code, or "ok"."""
     raw = request if isinstance(request, bytes) else json.dumps(request).encode()
-    reply = json.loads(helper.answer(raw)[0])
+    channel = 0 if b'"start_scan"' in raw else None  # only a number here; the fake broker does not use it
+    reply = json.loads(helper.answer(raw, channel=channel)[0])
     assert reply["v"] == 1 and (reply["ok"] is True or (reply["ok"] is False and reply["error"] in rh.ERRORS))
     return "ok" if reply["ok"] else reply["error"]
 
 
-VALID = [message("start_scan", **STICK, scan_id="2026-12-30T120000Z_SICHT-001", resume=False),
+VALID = [message("start_scan", **STICK, scan_id="SICHT-001"),
          message("job_status", job_id="0" * 32), message("cancel_scan", job_id="a" * 32),
          message("eject", **STICK), message("reactivate", **STICK),
-         message("power", action="reboot"), message("update", action="check")]
+         message("power", action="reboot"), message("update", action="check"), message("discard_job", job_id="b" * 32)]
 
 
 # ------------------------------------------------------------------ protocol
 
 def test_command_list_is_the_documented_one():
-    assert set(rh.COMMANDS) == {"start_scan", "job_status", "cancel_scan", "eject", "reactivate", "power", "update"}
+    assert set(rh.COMMANDS) == {"start_scan", "job_status", "cancel_scan", "discard_job", "eject", "reactivate",
+                                "power", "update"}
     assert {request["cmd"] for request in VALID} == set(rh.COMMANDS)
     for request in VALID:
         assert rh.parse_request(json.dumps(request).encode()) == request
@@ -175,8 +203,8 @@ def test_medium_fields_have_one_shape(helper, host, change):
 
 @pytest.mark.parametrize("scan_id", ["../x", "a/b", ".x", "-x", "a" * 101, "a b", "a\n", ""])
 def test_scan_id_is_never_a_path(helper, scan_id):
-    assert ask(helper, message("start_scan", **STICK, scan_id=scan_id, resume=False)) == "E_SCHEMA"
-    assert ask(helper, message("start_scan", **STICK, scan_id="ok", resume=1)) == "E_SCHEMA"
+    assert ask(helper, message("start_scan", **STICK, scan_id=scan_id)) == "E_SCHEMA"
+    assert ask(helper, message("start_scan", **STICK, scan_id="ok", resume=False)) == "E_SCHEMA"
 
 
 # ------------------------------------------------------------------ media
@@ -188,9 +216,9 @@ def test_eject_runs_exactly_two_fixed_programs(helper, host):
 
 def refused_medium(helper, host, code, **change):
     for request in (message("eject", **{**STICK, **change}), message("reactivate", **{**STICK, **change}),
-                    message("start_scan", **{**STICK, **change}, scan_id="x", resume=False)):
+                    message("start_scan", **{**STICK, **change}, scan_id="x")):
         assert ask(helper, request) == code, request
-    assert host.commands == []
+    assert host.commands == [] and host.started == []
 
 
 def test_system_disk_is_refused_even_with_the_right_identity(helper, host):
@@ -382,10 +410,83 @@ def test_link_in_place_of_a_lock_is_not_followed(helper, host, tmp_path):
 
 # ------------------------------------------------------------------ jobs, audit, errors
 
-def test_sighting_commands_are_prepared_but_not_active(helper, host):
-    assert ask(helper, VALID[0]) == "E_NOT_ACTIVE"
-    assert ask(helper, VALID[1]) == ask(helper, VALID[2]) == "E_UNKNOWN_JOB"
-    assert host.commands == []
+def answer(helper, request, channel=None):
+    return json.loads(helper.answer(json.dumps(request).encode(), channel=channel)[0])
+
+
+def test_sighting_starts_one_fixed_broker_that_holds_the_locks(helper, host):
+    assert answer(helper, VALID[0])["error"] == "E_SCHEMA"  # without a channel
+    assert answer(helper, VALID[3], channel=0)["error"] == "E_SCHEMA"  # a channel for another command
+    assert host.started == []
+    reply, record = helper.answer(json.dumps(VALID[0]).encode(), channel=0)
+    job = json.loads(reply)["job_id"]
+    assert record["job_id"] == job and record["scan_id"] == "SICHT-001"
+    command = host.started[0]
+    assert re.fullmatch(r"[0-9a-f]{32}", job) and command[0] == "/usr/bin/systemd-run"
+    assert command[command.index("--") + 2:] == [
+        "-I", str(Path(rh.__file__).resolve().parent / "scan_broker.py"), job, "sdb", "7", str(1024 * 512)]
+    assert "SICHT-001" not in " ".join(command)
+    assert answer(helper, message("job_status", job_id=job))["state"] == "running"
+    # The medium and the system stay locked by the broker, not by this process.
+    assert ask(helper, message("eject", **STICK)) == ask(helper, VALID[0]) == "E_LOCKED"
+    assert ask(helper, message("power", action="reboot")) == "E_LOCKED"
+    assert ask(helper, message("discard_job", job_id=job)) == "E_LOCKED"
+    assert ask(helper, message("cancel_scan", job_id=job)) == "ok"
+    assert host.commands == [("/usr/bin/systemctl", "stop", "--no-block", f"triagebox-scan-{job}.service")]
+    os.makedirs(host.path(f"{rh.JOBS}/{job}/inner"))
+    host.stop_broker.set()
+    assert answer(helper, message("job_status", job_id=job))["state"] == "ended"
+    assert ask(helper, message("eject", **STICK)) == "ok"
+    assert answer(helper, message("discard_job", job_id=job))["removed"] is True
+    assert answer(helper, message("discard_job", job_id=job))["removed"] is False
+    assert answer(helper, message("job_status", job_id=job))["state"] == "unknown"
+    assert ask(helper, message("cancel_scan", job_id=job)) == "E_UNKNOWN_JOB"
+
+
+def test_job_that_the_helper_does_not_remember_is_still_running(helper, host):
+    """After a restart of the helper only the units tell the state."""
+    job = "c" * 32
+    for kind in rh.JOB_UNITS:
+        host.active = {rh.job_unit(kind, job)}
+        assert answer(helper, message("job_status", job_id=job))["state"] == "running"
+        assert ask(helper, message("discard_job", job_id=job)) == "E_LOCKED"
+
+
+def test_unclear_unit_state_counts_as_running(tmp_path, monkeypatch):
+    real = rh.Host(str(tmp_path))
+    for output, active in (("inactive\n\nfailed", False), ("inactive\n\nactivating", True), ("inactive", True), ("", True)):
+        monkeypatch.setattr(real, "run", lambda *_c, output=output, **_k: output)
+        assert real.units_active(["a", "b"]) is active
+
+
+def test_discarding_follows_no_link(helper, host, tmp_path):
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("x")
+    folder = Path(host.path(f"{rh.JOBS}/{'d' * 32}"))
+    folder.mkdir(parents=True)
+    (folder / "link").symlink_to(victim)
+    assert ask(helper, message("discard_job", job_id="d" * 32)) == "ok"
+    folder.symlink_to(victim)
+    assert ask(helper, message("discard_job", job_id="d" * 32)) == "E_INTERNAL"
+    assert (victim / "keep").read_text() == "x"
+
+
+def test_number_of_sightings_is_limited(helper, host):
+    for index in range(rh.MAX_JOBS):
+        name = f"sd{chr(ord('d') + index)}"
+        host.add(name, f"8:{48 + 16 * index}", f"pci0/usb1/1-{index + 2}/1-{index + 2}:1.0/host{index + 3}/t", sequence=20 + index)
+        assert ask(helper, message("start_scan", device=name, diskseq=20 + index, size=1024 * 512, scan_id="x")) == "ok"
+    assert ask(helper, VALID[0]) == "E_BUSY" and len(host.started) == rh.MAX_JOBS
+
+
+def test_broker_unit_is_restrictive():
+    text = "\n".join(rh.BROKER_PROPERTIES)
+    for line in ("PrivateMounts=yes", "PrivateNetwork=yes", "ProtectSystem=strict", "DevicePolicy=closed",
+                 "DeviceAllow=block-sd r", "NoNewPrivileges=yes"):
+        assert line in rh.BROKER_PROPERTIES
+    assert "CAP_SYS_MODULE" not in text and "CAP_SYS_RAWIO" not in text and "CAP_DAC_OVERRIDE" not in text
+    assert "rw" not in text.replace("DeviceAllow=/dev/fuse rw", "")
 
 
 def test_audit_names_checked_values_and_never_raw_input(helper):
@@ -421,6 +522,7 @@ ALLOWED_COMMANDS = re.compile(
     r"/usr/bin/sync|/usr/bin/eject (--no-unmount|-t) /dev/(sdb|sr0)|/usr/bin/udevadm settle --timeout=2|"
     r"/usr/bin/systemd-run --quiet --collect --unit=triagebox-power-action --on-active=3s "
     r"/usr/bin/systemctl --no-wall (reboot|poweroff)|"
+    r"/usr/bin/systemctl stop --no-block triagebox-scan-[0-9a-f]{32}\.service|"
     r"/usr/bin/systemctl start --no-block forensic-triage-update@(check|install|offline)\.service")
 VALUES = [None, True, False, 0, 1, -1, 3, 7, 1024 * 512, 2**63, 1.5, "", "sdb", "sda", "sr0", "sdb1", "../sda", "/dev/sda",
           "reboot", "check", "install", "eject", "a" * 32, "0" * 32, "\x00", "\ud800", "$(id)", "-x", [], {}, ["sdb"],
@@ -466,11 +568,12 @@ def test_fuzzing_never_crashes_and_never_leaves_the_fixed_command_lines(helper, 
         ran = [" ".join(command) for command in host.commands[before:]]
         assert all(ALLOWED_COMMANDS.fullmatch(line) for line in ran), (raw[:200], ran)
         if ran:  # nothing runs without a request that the strict parser accepts as a whole
-            assert rh.parse_request(raw)["cmd"] in {"eject", "reactivate", "power", "update"} and result == "ok"
+            assert rh.parse_request(raw)["cmd"] in {"eject", "reactivate", "power", "update", "cancel_scan"} and result == "ok"
         clock[0] += rng.choice([0, 1, 30])
+        (host.stop_broker.set if rng.random() < 0.3 else host.stop_broker.clear)()
         helper.tick()
         assert len(helper.last) <= 3
-    assert {"ok", "E_SCHEMA", "E_IDENTITY_CHANGED", "E_LOCKED", "E_NOT_ACTIVE", "E_UNKNOWN_JOB"} <= set(results), results
+    assert {"ok", "E_SCHEMA", "E_IDENTITY_CHANGED", "E_LOCKED", "E_UNKNOWN_JOB"} <= set(results), results
 
 
 # ------------------------------------------------------------------ socket (Linux)
@@ -497,7 +600,7 @@ def test_socket_answers_the_web_service_only(helper, host):
     assert json.loads(exchange(helper, raw))["ok"] is True
     assert json.loads(lines[0].removeprefix("audit "))["peer_uid"] == os.getuid()
     host.commands.clear()
-    for uid in (None, os.getuid() + 1):  # user missing (Alpha 91), or somebody else asks - even root
+    for uid in (None, os.getuid() + 1):  # somebody else asks
         host.uid = uid
         assert json.loads(exchange(helper, raw)) == {"v": 1, "ok": False, "error": "E_PEER"}
     assert host.commands == [] and "eject" not in lines[-1]
@@ -509,7 +612,20 @@ def test_socket_refuses_oversize_descriptors_and_silence(helper, host, monkeypat
     assert json.loads(exchange(helper, raw + b" " * rh.MAX_REQUEST))["error"] == "E_SCHEMA"
     before = len(os.listdir("/proc/self/fd"))
     assert json.loads(exchange(helper, raw, (0, 1)))["error"] == "E_SCHEMA"
-    assert len(os.listdir("/proc/self/fd")) == before  # descriptors never arrive
+    assert json.loads(exchange(helper, raw, (0,)))["error"] == "E_SCHEMA"
+    scan = json.dumps(VALID[0]).encode()
+    assert json.loads(exchange(helper, scan))["error"] == "E_SCHEMA"
+    with open(os.devnull) as other, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as datagram:
+        for wrong in (other.fileno(), datagram.fileno()):  # not a stream socket
+            assert json.loads(exchange(helper, scan, (wrong,)))["error"] == "E_SCHEMA"
+    assert host.started == [] and len(os.listdir("/proc/self/fd")) == before  # nothing stays open
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    with ours, theirs:
+        assert json.loads(exchange(helper, scan, (theirs.fileno(),)))["ok"] is True
+    assert len(host.started) == 1
+    host.stop_broker.set()
+    helper.tick()
+    assert len(os.listdir("/proc/self/fd")) == before
     assert json.loads(exchange(helper, None))["error"] == "E_SCHEMA"
     monkeypatch.setattr(rh, "RECEIVE_SECONDS", 0.2)
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -536,7 +652,7 @@ def test_service_survives_clients_that_disappear(helper, host, tmp_path):
         client.connect(path)  # waits while the queue is full; with a timeout it would fail at once
         client.settimeout(20)
         client.send(raw)
-        assert json.loads(client.recv(4096))["error"] == "E_UNKNOWN_JOB"
+        assert json.loads(client.recv(4096))["state"] == "unknown"
 
 
 # ------------------------------------------------------------------ start and installation
@@ -548,11 +664,11 @@ def test_web_user_is_resolved_and_never_root(monkeypatch):
         def __init__(self, uid):
             self.pw_uid = uid
     monkeypatch.setattr(rh.pwd, "getpwnam", lambda name: entries[name])
-    assert rh.Host().web_uid() is None
+    assert rh.Host().web_uid() is None and rh.Host().allowed_uids() == {0}
     entries[rh.PEER_USER] = Entry(0)
     assert rh.Host().web_uid() is None
     entries[rh.PEER_USER] = Entry(990)
-    assert rh.Host().web_uid() == 990
+    assert rh.Host().web_uid() == 990 and rh.Host().allowed_uids() == {0, 990}
 
 
 def test_code_that_others_can_change_is_not_started(tmp_path):
@@ -578,24 +694,28 @@ def test_helper_starts_only_as_root_from_its_socket():
     assert ("nur als root" in done.stderr) if os.geteuid() else ("nur über" in done.stderr or "geschützt" in done.stderr)
 
 
-def test_service_does_not_use_the_helper_yet():
+def test_helper_code_is_never_part_of_the_service():
     for path in (ROOT / "src/forensic_triage").glob("*.py"):
         if path.name != "root_helper.py":
-            text = path.read_text(encoding="utf-8")
-            assert "import root_helper" not in text and "triagebox-helper.sock" not in text, path.name
+            assert "import root_helper" not in path.read_text(encoding="utf-8"), path.name
+    unit = (ROOT / "deploy/forensic-triage-web.service.in").read_text()
+    assert "\nEnvironment=FORENSIC_TRIAGE_HELPER_SOCKET=/run/triagebox-helper.sock\n" in unit
 
 
-def test_units_are_restrictive_and_not_enabled():
+def test_units_are_restrictive_and_enabled_by_the_migration():
     service, sock = ((UNITS / f"triagebox-helper.{kind}").read_text() for kind in ("service", "socket"))
     for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
                  "DevicePolicy=closed", "RestrictNamespaces=yes", "SystemCallFilter=@system-service",
-                 "CapabilityBoundingSet=CAP_SYS_RAWIO", "DeviceAllow=block-sd r", "DeviceAllow=block-sr r"):
+                 "CapabilityBoundingSet=CAP_SYS_RAWIO CAP_DAC_OVERRIDE", "DeviceAllow=block-sd r", "DeviceAllow=block-sr r"):
         assert f"\n{line}\n" in service
     assert "ExecStart=/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/root_helper.py\n" in service
     assert "[Install]" not in service and "SocketMode=0600" in sock and "ListenSequentialPacket=/run/" in sock
     migration = json.loads((ROOT / "deploy/migrations/0001-root-helper.json").read_text())
     assert {step["op"] for step in migration["steps"]} == {"install_unit", "daemon_reload"}
-    assert "triagebox-helper.socket" not in json.loads((ROOT / "deploy/release-policy.json").read_text())["health_units"]
+    migration = json.loads((ROOT / "deploy/migrations/0003-scan-service.json").read_text())
+    assert [step["name"] for step in migration["steps"] if step["op"] == "enable_unit"] == ["triagebox-helper.socket"]
+    assert migration["backward_compatible"] is True and migration["target_system_generation"] == 1
+    assert "triagebox-helper.socket" in json.loads((ROOT / "deploy/release-policy.json").read_text())["health_units"]
     for script in ("install_debian.sh", "update_triagebox.sh"):
         assert "enable --now triagebox-helper" not in (ROOT / "scripts" / script).read_text()
 

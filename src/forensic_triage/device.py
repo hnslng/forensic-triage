@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import privileged
+from . import medium_access, privileged
 
 
 class SafetyError(RuntimeError):
@@ -19,6 +19,8 @@ def _run(*args: str) -> str:
 
 
 def inspect_device(device: Path) -> dict[str, Any]:
+    if medium_access.ACTIVE is not None:
+        return medium_access.ACTIVE.inspect()
     resolved = device.resolve()
     if not str(resolved).startswith("/dev/"):
         raise SafetyError(f"not a /dev path: {resolved}")
@@ -51,6 +53,8 @@ def inspect_device(device: Path) -> dict[str, Any]:
 
 
 def enforce_read_only(device: Path) -> None:
+    if medium_access.ACTIVE is not None:
+        raise SafetyError("Schreibschutz setzt nur der Scan-Vermittler nach bestätigter Identität")
     if os.geteuid() != 0:
         raise SafetyError("root privileges are required to set block-device read-only mode")
     state = privileged.set_block_readonly(device)
@@ -284,6 +288,8 @@ def confirm_identity(device: Path, expected: dict[str, Any]) -> tuple[dict[str, 
     4. snapshot again and compare (catches a swap between check and setro);
     5. hold a descriptor on that exact kernel instance for later checkpoints.
     """
+    if medium_access.ACTIVE is not None:
+        return medium_access.ACTIVE.confirm()
     first = identity_snapshot(device)
     require_matching_identity("vor_schreibschutz", expected, first)
     strength = identity_strength(first)
@@ -310,6 +316,8 @@ def host_mounts_for(maj_mins: set[str], mountinfo: Path = Path("/proc/1/mountinf
     mounts through ``lsblk``; PID 1's mountinfo shows them. Unreadable → [] and
     the caller documents that the check was unavailable.
     """
+    if medium_access.ACTIVE is not None:
+        return medium_access.ACTIVE.host_mounts()
     found: list[str] = []
     try:
         lines = mountinfo.read_text(encoding="utf-8", errors="replace").splitlines()

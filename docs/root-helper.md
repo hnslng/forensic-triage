@@ -1,8 +1,8 @@
-# Root-Helfer (Alpha 91, vorbereitet)
+# Root-Helfer
 
-Ab Alpha 92 läuft der Webdienst ohne besondere Rechte. Die wenigen Aktionen, die root brauchen, fordert er dann beim Root-Helfer an. **Alpha 91 installiert den Helfer nur.** Der Socket ist nicht aktiviert, kein Programmteil benutzt ihn, und den einzigen zulässigen Benutzer (`triagebox-web`) gibt es noch nicht. Selbst ein von Hand gestarteter Helfer lehnt deshalb jede Anfrage ab.
+Der Webdienst soll ohne besondere Rechte laufen und die wenigen Aktionen, die root brauchen, beim Root-Helfer anfordern. Alpha 91 installiert den Helfer ausgeschaltet. Alpha 92 schaltet ihn ein und lässt darüber die [Sichtung von Datenträgern](scan-service.md) laufen. Auswerfen, Neustart und Update führt der Webdienst noch selbst aus, bis er seine Rechte abgibt (AP9).
 
-Code: `src/forensic_triage/root_helper.py` (nur Standardbibliothek, keine Importe aus dem Paket). Units: `deploy/migrations/files/triagebox-helper.{socket,service}`, installiert durch die Migration `0001-root-helper`.
+Code: `src/forensic_triage/root_helper.py` (nur Standardbibliothek, keine Importe aus dem Paket). Units: `deploy/migrations/files/triagebox-helper.{socket,service}`, installiert durch die Migration `0001-root-helper`, eingeschaltet durch `0003-scan-service`.
 
 ## Annahme
 
@@ -14,24 +14,26 @@ Socket `/run/triagebox-helper.sock`, `SOCK_SEQPACKET`. Eine Verbindung trägt ei
 
 | Befehl | Felder | Wirkung |
 |---|---|---|
-| `start_scan` | `device`, `diskseq`, `size`, `scan_id`, `resume` | wird vollständig geprüft, endet in Alpha 91 mit `E_NOT_ACTIVE` |
-| `job_status`, `cancel_scan` | `job_id` | in Alpha 91 immer `E_UNKNOWN_JOB` |
+| `start_scan` | `device`, `diskseq`, `size`, `scan_id` und genau ein Deskriptor | prüft und sperrt das Medium, startet den Scan-Vermittler, liefert `job_id`; höchstens 4 zugleich |
+| `job_status` | `job_id` | `running`, `ended` oder `unknown` |
+| `cancel_scan` | `job_id` | beendet den Vermittler und mit ihm alle Teile |
+| `discard_job` | `job_id` | löscht das Verzeichnis eines beendeten Auftrags |
 | `eject`, `reactivate` | `device`, `diskseq`, `size` | `eject --no-unmount` bzw. `eject -t` |
 | `power` | `action`: `reboot`, `poweroff` | nach 3 s, wie bisher über eine transiente Unit |
 | `update` | `action`: `check`, `install`, `offline` | startet nur die vorhandene Update-Unit |
 
-Abgewiesen werden unbekannte, fehlende, zusätzliche und doppelte Felder, Fließkommazahlen, Wahrheitswerte statt Zahlen, ungültiges UTF-8, Übergröße und mitgeschickte Deskriptoren. Wer verbindet und schweigt, wird nach 5 s getrennt.
+Abgewiesen werden unbekannte, fehlende, zusätzliche und doppelte Felder, Fließkommazahlen, Wahrheitswerte statt Zahlen, ungültiges UTF-8, Übergröße und Deskriptoren. Nur `start_scan` verlangt genau einen, das Ende eines Stream-Sockets; der Helfer liest ihn nicht, sondern reicht ihn weiter. Wer verbindet und schweigt, wird nach 5 s getrennt.
 
 | Fehlercode | Bedeutung |
 |---|---|
 | `E_SCHEMA` | Anfrage hat nicht die feste Form |
-| `E_PEER` | Aufrufer ist nicht der Webdienst (auch root wird abgewiesen) |
+| `E_PEER` | Aufrufer ist nicht der Webdienst (`triagebox-web`, bis AP9 auch root) |
 | `E_SYSTEM_DISK` | Datenträger gehört zum laufenden System |
 | `E_NOT_REMOVABLE` | weder USB noch optisch |
 | `E_IDENTITY_CHANGED` | nicht mehr das ausgewählte Medium |
 | `E_LOCKED` | Sichtung, Update oder Systemaktion läuft |
 | `E_BUSY` | Medium in Benutzung oder Aktion zu schnell wiederholt |
-| `E_UNKNOWN_JOB`, `E_NOT_ACTIVE`, `E_INTERNAL` | kein solcher Auftrag · vorbereitet, nicht verfügbar · fehlgeschlagen, Grund nur im Journal |
+| `E_UNKNOWN_JOB`, `E_INTERNAL` | kein solcher Auftrag · fehlgeschlagen, Grund nur im Journal |
 
 ## Prüfungen am Medium
 
@@ -49,11 +51,11 @@ journalctl -u triagebox-helper -o cat
 
 ## Rechte
 
-Eigene Unit ohne Netz, schreibgeschütztes Dateisystem, `NoNewPrivileges`, Systemaufruffilter, Datenträger nur lesend. Einzige Capability ist `CAP_SYS_RAWIO`: In der DEV-VM gemessen, ist sie zum Auswerfen eines schreibgeschützt gesetzten Mediums nötig. Sie erlaubt allerdings beliebige SCSI-Befehle; die Begrenzung auf das Auswerfen liegt hier im Code des Helfers. Alpha 92 ergänzt, was das Einhängen braucht.
+Eigene Unit ohne Netz, schreibgeschütztes Dateisystem, `NoNewPrivileges`, Systemaufruffilter, Datenträger nur lesend. `CAP_DAC_OVERRIDE` braucht er, um Auftragsverzeichnisse des Scan-Benutzers zu löschen, `CAP_SYS_RAWIO` zum Auswerfen: In der DEV-VM gemessen, ist sie bei einem schreibgeschützt gesetzten Medium nötig. Sie erlaubt allerdings beliebige SCSI-Befehle; die Begrenzung auf das Auswerfen liegt hier im Code des Helfers. Eingehängt wird nicht hier, sondern im Vermittler der einzelnen Sichtung.
 
-## Einschalten in Alpha 92
+## Einschalten und Rückfall
 
-Dafür gibt es die Migrationsschritte `install_unit` und `enable_unit`. Der Updater von Alpha 91 merkt sich vor dem Update, welche eigenen Units laufen, und schaltet nach einem Fehlschlag alles wieder ab, was das Update eingeschaltet hat.
+Die Migration `0003-scan-service` ersetzt die Units und schaltet den Socket ein. Der Updater von Alpha 91 merkt sich vor dem Update, welche eigenen Units laufen, und schaltet nach einem Fehlschlag alles wieder ab, was das Update eingeschaltet hat.
 
 ## Was der Helfer nicht verhindert
 

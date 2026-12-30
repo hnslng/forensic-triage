@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from . import mobile_service
+from . import medium_access, mobile_service
 from .commands import run_command
 
 # Every program name that may only appear in this module (enforced by a test).
@@ -100,6 +100,8 @@ def sleuthkit_command(args: list[str]) -> str:
     if len(rest) != 1:
         raise PrivilegedRequestError("unzulässige TSK-Parameter")
     clean.append(_path(rest[0]))
+    if medium_access.ACTIVE is not None:
+        return medium_access.ACTIVE.sleuthkit(clean)
     # Names that are not valid UTF-8 survive as surrogates and are escaped when written.
     return run_command(clean, capture_output=True, errors="surrogateescape").stdout
 
@@ -136,6 +138,11 @@ def mount_readonly(source: Path | str, mountpoint: Path | str, options: str) -> 
 
 def unmount(mountpoint: Path | str) -> None:
     run_command(["umount", _path(mountpoint)])
+
+
+def detach_mount(mountpoint: Path | str) -> None:
+    """Detach at once; the file system stays usable for whoever already holds a descriptor."""
+    run_command(["umount", "-l", _path(mountpoint)], capture_output=True)
 
 
 def scan_worker_command(base: list[str]) -> list[str]:

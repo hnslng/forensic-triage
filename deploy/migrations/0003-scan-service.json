@@ -1,0 +1,67 @@
+{
+  "format": "triagebox-system-migration-v1",
+  "id": "0003-scan-service",
+  "introduced_in": "0.2.0a92",
+  "description": "Richtet die Sichtung ohne volle Rechte ein: Systembenutzer triagebox-scan ohne Login, die Units des Root-Helfers in der Fassung von Alpha 92; der Socket des Helfers wird eingeschaltet.",
+  "minimum_installed_version": "0.2.0a91",
+  "target_system_generation": 1,
+  "backward_compatible": true,
+  "requires": {
+    "commands": [
+      "useradd",
+      "groupadd",
+      "systemctl"
+    ],
+    "free_mb": 5
+  },
+  "steps": [
+    {
+      "op": "ensure_group",
+      "name": "triagebox-scan"
+    },
+    {
+      "op": "ensure_user",
+      "name": "triagebox-scan",
+      "group": "triagebox-scan"
+    },
+    {
+      "op": "install_unit",
+      "source": "deploy/migrations/files/triagebox-helper.service",
+      "target": "/etc/systemd/system/triagebox-helper.service"
+    },
+    {
+      "op": "install_unit",
+      "source": "deploy/migrations/files/triagebox-helper.socket",
+      "target": "/etc/systemd/system/triagebox-helper.socket"
+    },
+    {
+      "op": "daemon_reload"
+    },
+    {
+      "op": "enable_unit",
+      "name": "triagebox-helper.socket"
+    }
+  ],
+  "verify": [
+    {
+      "op": "user_exists",
+      "name": "triagebox-scan",
+      "group": "triagebox-scan"
+    },
+    {
+      "op": "unit_matches",
+      "source": "deploy/migrations/files/triagebox-helper.service",
+      "target": "/etc/systemd/system/triagebox-helper.service"
+    },
+    {
+      "op": "unit_matches",
+      "source": "deploy/migrations/files/triagebox-helper.socket",
+      "target": "/etc/systemd/system/triagebox-helper.socket"
+    },
+    {
+      "op": "unit_active",
+      "name": "triagebox-helper.socket"
+    }
+  ],
+  "recovery": "systemctl disable --now triagebox-helper.socket triagebox-helper.service ausführen und beide Dateien unter /etc/systemd/system durch die Fassung der älteren Version ersetzen oder löschen, danach systemctl daemon-reload. Benutzer triagebox-scan und /var/lib/triagebox-jobs dürfen bestehen bleiben; ältere Releases verwenden sie nicht."
+}

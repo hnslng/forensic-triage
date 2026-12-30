@@ -348,6 +348,6 @@ def test_migration_is_covered_by_the_journal_of_alpha_91():
     from forensic_triage.update_transaction import COVERED_OPERATIONS
     policy = json.loads((ROOT / "deploy/release-policy.json").read_text())
     migration = json.loads((ROOT / "deploy/migrations/0002-mobile-service.json").read_text())
-    assert policy["migrations"] == ["0001-root-helper", "0002-mobile-service"]
-    assert policy["health_units"] == ["triagebox-mobile.socket"]
+    assert policy["migrations"] == ["0001-root-helper", "0002-mobile-service", "0003-scan-service"]
+    assert policy["health_units"] == ["triagebox-mobile.socket", "triagebox-helper.socket"]
     assert {step["op"] for step in migration["steps"]} <= COVERED_OPERATIONS and migration["backward_compatible"]

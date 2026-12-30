@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 import contextvars
@@ -14,10 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from .classifier import classify, original_extension_for
-from . import privileged
+from . import medium_access, privileged
 from .container_inventory import ContainerLimits, index_containers
 from .device import ForeignMountError, IdentityMismatchError, SafetyError, enforce_read_only
 from .period import evaluate_file_period
+from .readonly_mount import find_partition_path, mount_options, partition_path_for_start, verified_mount  # noqa: F401
 from .scan_quality import InventoryErrors
 from .container_inventory import SUPPORTED_CONTAINER_EXTENSIONS, empty_catalog
 from .evidence_access import TSK_TYPE_FOR_OBJECT, object_type_for_mode
@@ -145,33 +145,6 @@ def _special_record(path: Path, relative: str, partition_slot: str, meta: dict[s
     return record
 
 
-def _run(*args: str) -> str:
-    return privileged.inventory_query(list(args)).stdout
-
-
-def find_partition_path(lsblk_data: dict[str, Any], start_sector: int) -> Path:
-    """Map an mmls offset to a current child partition device."""
-
-    def visit(nodes: list[dict[str, Any]]) -> Path | None:
-        for node in nodes:
-            if node.get("type") == "part" and int(node.get("start") or -1) == start_sector:
-                return Path(str(node["path"]))
-            found = visit(node.get("children") or [])
-            if found is not None:
-                return found
-        return None
-
-    result = visit(lsblk_data.get("blockdevices") or [])
-    if result is None:
-        raise SafetyError(f"no child partition starts at sector {start_sector}")
-    return result
-
-
-def partition_path_for_start(device: Path, start_sector: int) -> Path:
-    data = json.loads(_run("lsblk", "--json", "--output", "NAME,PATH,TYPE,START", str(device)))
-    return find_partition_path(data, start_sector)
-
-
 def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] | None = None,
                    read_errors: list[dict[str, Any]] | InventoryErrors | None = None,
                    special_entries: list[dict[str, Any]] | None = None,
@@ -291,32 +264,62 @@ def inventory_tree(root: Path, partition_slot: str, case_period: dict[str, Any] 
     return files, directories
 
 
-MOUNT_BASE_OPTIONS = "ro,nosuid,nodev,noexec"
-
-
-def _verify_mount_source(mount_info: dict[str, Any], mountpoint: Path, expected_source: str) -> None:
-    """The mounted filesystem must come from exactly the verified partition node."""
-    def majmin(value: int) -> str:
-        return f"{os.major(value)}:{os.minor(value)}"
-
-    problems = []
-    source = str(mount_info.get("source") or "")
+def _inventory_mounted(root: Path, partition_slot: str, container_limits: ContainerLimits | None,
+                       case_period: dict[str, Any] | None, mount_info: dict[str, Any], captured: list[Any]) -> None:
+    """Walk the verified mount; *captured* (files, directories, containers) keeps what was read so far."""
+    sink = RECORD_SINK.get()
+    read_errors = InventoryErrors()
+    special_entries: list[dict[str, Any]] = []
     try:
-        observed_source = majmin(os.stat(source).st_rdev) if source.startswith("/dev/") else None
-    except OSError:
-        observed_source = None
-    if observed_source != expected_source:
-        problems.append({"field": "mount_source", "expected": expected_source, "observed": observed_source or source})
-    # Kernel block filesystems report the partition as st_dev; FUSE (e.g.
-    # ntfs-3g) uses an anonymous device number, so only SOURCE applies there.
-    if not str(mount_info.get("fstype", "")).startswith("fuse"):
-        for field, value in (("mount_majmin", str(mount_info.get("maj:min") or "")),
-                             ("mount_root_dev", majmin(os.stat(mountpoint).st_dev))):
-            if value != expected_source:
-                problems.append({"field": field, "expected": expected_source, "observed": value})
-    if problems:
-        raise IdentityMismatchError("mount", problems)
-ALLOWED_EXTRA_MOUNT_OPTIONS = {"noload", "norecovery"}
+        if sink is not None:
+            sink.errors = read_errors
+        captured[0], captured[1] = inventory_tree(root, partition_slot, case_period, read_errors,
+                                                  special_entries=special_entries, sink=sink)
+        if sink is not None:
+            sink.checkpoint()
+            sink.walk_finished(partition_slot)
+    except InventoryStopped as exc:
+        mount_info.update(read_errors.snapshot())
+        mount_info.update(interrupted=True, stop_reason=exc.reason)
+        captured[2] = empty_catalog("failed")
+        return
+    mount_info.update(read_errors.snapshot())
+    mount_info["filesystem_objects"] = special_entries
+    try:
+        candidates = sink.container_candidates if sink is not None else captured[0]
+        captured[2] = index_containers(root, candidates, partition_slot, container_limits)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        read_errors.record("other", ".", OSError(None, "Container-Metadaten konnten nicht vollständig erfasst werden."))
+        mount_info.update(read_errors.snapshot())
+        mount_info["container_index_error"] = str(exc)
+        mount_info["interrupted"] = isinstance(exc, subprocess.TimeoutExpired)
+        captured[2] = empty_catalog("failed")
+
+
+def _broker_mount_inventory(
+    partition_device: Path, partition_slot: str, container_limits: ContainerLimits | None,
+    case_period: dict[str, Any] | None, extra_options: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """Inventory without mount rights: the broker mounts and hands over the already detached root directory."""
+    broker = medium_access.ACTIVE
+    mount_info, descriptor = broker.mount(partition_device, extra_options)
+    captured: list[Any] = [[], [], empty_catalog()]
+    try:
+        # Relative paths from here on; ".." ends at the root of the detached filesystem.
+        os.fchdir(descriptor)
+        os.close(descriptor)
+        _inventory_mounted(Path("."), partition_slot, container_limits, case_period, mount_info, captured)
+        return captured[0], captured[1], mount_info, captured[2]
+    finally:
+        binding_lost = isinstance(sys.exc_info()[1], (IdentityMismatchError, ForeignMountError))
+        os.chdir("/")
+        problem = broker.release()
+        if problem:
+            mount_info["cleanup_failed"] = True
+            mount_info["cleanup_error"] = problem
+            if not binding_lost:
+                cause = SafetyError(problem)
+                raise InventoryCleanupError((captured[0], captured[1], mount_info, captured[2]), cause) from cause
 
 
 def readonly_mount_inventory(
@@ -330,61 +333,24 @@ def readonly_mount_inventory(
     partition node checked by the caller; ``extra_options`` may only add
     journal-replay suppression (``noload``/``norecovery``), never weaken ``ro``.
     """
-    extras = [item for item in extra_options.split(",") if item]
-    if any(item not in ALLOWED_EXTRA_MOUNT_OPTIONS for item in extras):
-        raise SafetyError(f"unzulässige Mountoption: {extra_options}")
+    requested_options = mount_options(extra_options)
+    if medium_access.ACTIVE is not None:
+        return _broker_mount_inventory(partition_device, partition_slot, container_limits, case_period, extra_options)
     if os.geteuid() != 0:
         raise SafetyError("root privileges are required for read-only mount inventory")
     # Verify the exact block node that will be mounted, including child partitions.
     enforce_read_only(partition_device)
-    sink = RECORD_SINK.get()
     mountpoint = Path(tempfile.mkdtemp(prefix="forensic-triage-", dir="/mnt"))
     mounted = False
-    files, directories, mount_info, containers = [], [], {}, empty_catalog()
+    mount_info: dict[str, Any] = {}
+    captured: list[Any] = [[], [], empty_catalog()]
     try:
-        requested_options = ",".join([MOUNT_BASE_OPTIONS, *extras])
         privileged.mount_readonly(partition_device, mountpoint, requested_options)
         mounted = True
-        info = json.loads(
-            _run("findmnt", "--json", "--mountpoint", str(mountpoint), "--output",
-                 "SOURCE,FSTYPE,OPTIONS" + (",MAJ:MIN" if expected_source else ""))
-        )
-        filesystems = info.get("filesystems") or []
-        if len(filesystems) != 1:
-            raise SafetyError(f"could not verify mount at {mountpoint}")
-        mount_info = filesystems[0]
-        options = set(str(mount_info.get("options", "")).split(","))
-        if "ro" not in options:
-            raise SafetyError(f"mount is not read-only: {mount_info.get('options')}")
-        if expected_source is not None:
-            _verify_mount_source(mount_info, mountpoint, expected_source)
-        read_errors = InventoryErrors()
-        special_entries: list[dict[str, Any]] = []
+        mount_info = verified_mount(mountpoint, expected_source)
         mount_info["mount_options_requested"] = requested_options
-        try:
-            if sink is not None:
-                sink.errors = read_errors
-            files, directories = inventory_tree(mountpoint, partition_slot, case_period, read_errors,
-                                                special_entries=special_entries, sink=sink)
-            if sink is not None:
-                sink.checkpoint()
-                sink.walk_finished(partition_slot)
-        except InventoryStopped as exc:
-            mount_info.update(read_errors.snapshot())
-            mount_info.update(interrupted=True, stop_reason=exc.reason)
-            return files, directories, mount_info, empty_catalog("failed")
-        mount_info.update(read_errors.snapshot())
-        mount_info["filesystem_objects"] = special_entries
-        try:
-            candidates = sink.container_candidates if sink is not None else files
-            containers = index_containers(mountpoint, candidates, partition_slot, container_limits)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            read_errors.record("other", ".", OSError(None, "Container-Metadaten konnten nicht vollständig erfasst werden."))
-            mount_info.update(read_errors.snapshot())
-            mount_info["container_index_error"] = str(exc)
-            mount_info["interrupted"] = isinstance(exc, subprocess.TimeoutExpired)
-            containers = empty_catalog("failed")
-        return files, directories, mount_info, containers
+        _inventory_mounted(mountpoint, partition_slot, container_limits, case_period, mount_info, captured)
+        return captured[0], captured[1], mount_info, captured[2]
     finally:
         # A lost or foreign medium must stay the reported error, even if cleanup fails too.
         binding_lost = isinstance(sys.exc_info()[1], (IdentityMismatchError, ForeignMountError))
@@ -395,7 +361,7 @@ def readonly_mount_inventory(
                 mount_info["cleanup_failed"] = True
                 mount_info["cleanup_error"] = str(exc)
                 if not binding_lost:
-                    raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc
+                    raise InventoryCleanupError((captured[0], captured[1], mount_info, captured[2]), exc) from exc
                 mounted = None
         if mounted is not None:
             try:
@@ -403,4 +369,4 @@ def readonly_mount_inventory(
             except OSError as exc:
                 mount_info["cleanup_failed"] = True
                 if not binding_lost:
-                    raise InventoryCleanupError((files, directories, mount_info, containers), exc) from exc
+                    raise InventoryCleanupError((captured[0], captured[1], mount_info, captured[2]), exc) from exc

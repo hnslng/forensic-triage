@@ -25,15 +25,15 @@ Ein als root laufender Scan-Worker startet Archivparser nur noch als **transient
 
 **Fehlergrenzen:** Jede Sandbox-Unit behandelt die Archive eines Typs einer Partition; stirbt sie, wird sie für die übrigen Archive neu gestartet (Alpha 88). 7-Zip läuft je Archiv in einem eigenen Kindprozess. Neu in Alpha 90: Ein Archiv, das nur **sein eigenes** Eintragslimit (2.000) erreicht, stoppt die folgenden Archive nicht mehr; nur das gemeinsame Budget (10.000 Einträge, Zeitlimit) beendet den Lauf. Vorher konnte ein einzelnes Archiv mit vielen Einträgen alle weiteren ungeprüft lassen.
 
-**Weiterhin keine vollständige Sandbox im Sinne einer formalen Prüfung:** Der Parser kann die sichtbaren Systembibliotheken unter `/usr` lesen; seccomp erlaubt die Gruppe `@system-service`; Kernel-Angriffsfläche (Dateisystemtreiber beim Einhängen, TSK als root im Scan-Worker) bleibt unberührt. Auf ARM (Pi, systemd 252) ist die Sandbox **nicht geprüft**.
+**Weiterhin keine vollständige Sandbox im Sinne einer formalen Prüfung:** Der Parser kann die sichtbaren Systembibliotheken unter `/usr` lesen; seccomp erlaubt die Gruppe `@system-service`; Kernel-Angriffsfläche (Dateisystemtreiber beim Einhängen) bleibt unberührt. Auf ARM (Pi, systemd 252) ist die Sandbox **nicht geprüft**.
 
 ### Updater
 
 Siehe [Systemmigrationen](system-migrations.md): signierte Release-Bäume auch online, deklarative Migrationen ohne Shell, Historie mit Unterbrechungserkennung, Healthcheck, kein Rückfall auf eine Version, die die Systemgeneration nicht unterstützt.
 
-### Weiterhin root (Alpha 91)
+### Weiterhin root (Alpha 92, in Entwicklung)
 
-Webdienst, Scan-Worker, Mount/Unmount, `blockdev --setro`, `blkid -p`, TSK (`mmls`, `fls`, `fsstat`), Auswurf, Power, Updater. Telefonwerkzeuge laufen ab Alpha 92 ohne root im [Telefon-Dienst](mobile-service.md).
+Webdienst (bis AP9), Root-Helfer, Scan-Vermittler (Mount/Unmount, `blockdev --setro`), Auswurf, Power, Updater. Der Scan-Prozess, `blkid -p` und TSK (`mmls`, `fls`, `fsstat`) laufen ab Alpha 92 ohne root in der [Sichtung ohne volle Rechte](scan-service.md), Telefonwerkzeuge im [Telefon-Dienst](mobile-service.md).
 
 ## Ergänzung Alpha 89: Aktionskoordination und Grenzen
 
@@ -118,7 +118,7 @@ Die **Identitätsstärke** wird nie erfunden:
 |---|---|---|
 | `strong` | Seriennummer und diskseq vorhanden | Scan |
 | `instance_only` | keine Seriennummer, diskseq vorhanden | Scan, Einschränkung dokumentiert |
-| `serial_only` | Seriennummer, keine diskseq | Scan, Einschränkung dokumentiert (Wiederanstecken oder baugleiche Klone nicht unterscheidbar) |
+| `serial_only` | Seriennummer, keine diskseq | ab Alpha 92 abgelehnt; davor Scan, Einschränkung dokumentiert (Wiederanstecken oder baugleiche Klone nicht unterscheidbar) |
 | `insufficient` | weder noch | Abbruch ohne Inhaltsanalyse |
 
 **Verbleibendes Race (theoretisch):** `mmls`, `fsstat` und `mount` öffnen den Gerätepfad erneut. Die Prüfpunkte davor und danach erkennen einen Wechsel. Ein Wechsel, der innerhalb eines einzelnen externen Aufrufs stattfindet und danach rückgängig gemacht wird, ist nicht vollständig ausgeschlossen. Eine Garantie von 100 % wird daher nicht behauptet. iPhone- und Android-Sichtungen sind von diesem Ablauf nicht betroffen (eigene UDID/ADB-Zuordnung).

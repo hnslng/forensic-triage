@@ -38,6 +38,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import medium_access
+
 SANDBOX_VERSION = 3
 SANDBOX_ROOT = Path(os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX_ROOT", "/run/forensic-triage-parser-root"))
 SYSTEMD_RUN_CANDIDATES = ("/usr/bin/systemd-run", "/bin/systemd-run")
@@ -102,6 +104,8 @@ def mode() -> str:
     Alpha 91: an unprivileged caller is no longer assumed to be safe. Without root there is no
     way to start the sandbox here, so parsing is refused instead of running unprotected (in
     Alpha 92 the request goes to the root helper)."""
+    if medium_access.ACTIVE is not None:
+        return "broker"
     switch = os.environ.get("FORENSIC_TRIAGE_PARSER_SANDBOX", "")
     if switch == "disabled-for-test":
         return "unavailable"
@@ -145,15 +149,15 @@ def _world_readable(path: Path) -> bool:
     return True
 
 
-def _prepare_root() -> None:
+def prepare_root(root: Path) -> None:
     """Empty, root-owned directory used as the sandbox root (on tmpfs below /run)."""
     try:
-        SANDBOX_ROOT.mkdir(mode=0o755, exist_ok=True)
-        info = os.lstat(SANDBOX_ROOT)
+        root.mkdir(mode=0o755, exist_ok=True)
+        info = os.lstat(root)
         if stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) != 0o755:
             # The web service runs with UMask=0027; the dynamic parser user must be able to enter "/".
-            os.chmod(SANDBOX_ROOT, 0o755, follow_symlinks=False)
-            info = os.lstat(SANDBOX_ROOT)
+            os.chmod(root, 0o755, follow_symlinks=False)
+            info = os.lstat(root)
     except OSError as exc:
         raise SandboxUnavailable(f"Sandbox-Wurzel nicht anlegbar: {exc}") from exc
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
@@ -242,10 +246,14 @@ def _stop_unit(unit: str) -> None:
 
 
 def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
-        memory_mb: int, command: list[str] | None = None) -> tuple[list[dict[str, Any]], bool, str]:
+        memory_mb: int, command: list[str] | None = None,
+        extra_properties: tuple[str, ...] = ()) -> tuple[list[dict[str, Any]], bool, str]:
     """Run one parser process for *fds*; return protocol messages, timeout flag, start error."""
     if kind not in {"python", "7zip"}:
         raise ValueError("unbekannter Parsertyp")
+    if medium_access.ACTIVE is not None:
+        # The scan process has no right to start units; the broker starts the same sandbox for it.
+        return medium_access.ACTIVE.parse(kind, request, fds, seconds)
     current = mode()
     if current == "unavailable":
         return [], False, ("Parser-Sandbox (systemd) nicht verfügbar; Archive werden weder mit "
@@ -261,7 +269,7 @@ def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
     unit = f"triagebox-parser-{kind}-{os.getpid()}-{next(_counter)}"
     try:
         if current == "systemd":
-            _prepare_root()
+            prepare_root(SANDBOX_ROOT)
             properties, capabilities = unit_properties(kind, memory_mb, seconds, len(fds), locations)
             request = {**request, "sandbox": {"kind": "systemd", "unit": unit, "version": SANDBOX_VERSION,
                                               "granted_capabilities": capabilities}}
@@ -269,7 +277,7 @@ def run(kind: str, request: dict[str, Any], fds: list[int], seconds: float,
                        "--collect", "--service-type=exec", f"--unit={unit}", "--description=TRIAGE//BOX Archivparser"]
             for name, value in environment.items():
                 launcher.append(f"--setenv={name}={value}")
-            for item in properties:
+            for item in (*properties, *extra_properties):
                 launcher += ["-p", item]
             launcher += ["--", *parser_command]
             popen_env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"}

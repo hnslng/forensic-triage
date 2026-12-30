@@ -4,6 +4,7 @@ Das Format orientiert sich an „Keep a Changelog". Das Projekt verwendet semant
 
 ## [Unveröffentlicht] – Alpha 92 (in Entwicklung)
 
+- **Sichtung ohne volle Rechte:** Datenträger werden von einem eigenen Benutzer ohne Gerätezugriff und ohne Netz ausgewertet, Sleuth Kit läuft ohne jede Sonderberechtigung und sieht nur das gewählte Medium. Als root läuft nur noch ein kleiner Vermittler, der prüft, schützt und einhängt. Ohne den Root-Helfer wird nicht gesichtet; es gibt keinen Rückfall auf root. Einzelheiten: `docs/scan-service.md`.
 - **Telefon-Dienst getrennt:** `adb` und die iPhone-Werkzeuge laufen nicht mehr als root im Webdienst, sondern in `triagebox-mobile.service` mit eigenem Benutzer, fester Befehlsliste und ohne Netz. Der ADB-Server ist für andere lokale Benutzer nicht mehr erreichbar. Bestätigte Telefone bleiben bestätigt. Einzelheiten: `docs/mobile-service.md`.
 - **Kein ADB-Server aus Tests:** Die bei Installation und Update laufenden Tests starten keine echten Telefonwerkzeuge mehr. Bisher konnte danach ein ADB-Server als root weiterlaufen.
 - Setzt Alpha 91 voraus (Updater mit Journal und Wiederherstellung).
