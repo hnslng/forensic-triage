@@ -40,6 +40,35 @@ Das neue Release gilt als gesund, wenn der Hauptprozess des Webdienstes aus dem 
 - Aktualisiert Debian währenddessen `systemd` selbst (`unattended-upgrades`), verlieren wartende `systemctl`-Befehle ihre Verbindung. Das Update läuft weiter; schlägt dadurch ein Schritt fehl, stellt der Updater den alten Stand wieder her.
 - Defekte Datenträger und Speicher, der `fsync` nur vortäuscht (billige SD-Karten), kann Software nicht ausgleichen.
 
+## Stromausfall während des Updates von Alpha 90 auf 91
+
+Dieses eine Update hat noch kein Journal. In fast allen Fällen läuft danach Alpha 90 oder 91, und das wiederholte Update stellt den vollständigen Stand her. Fällt der Strom aber in dem kurzen Augenblick aus, in dem der Updater von Alpha 90 die Dienstdateien schreibt, können diese leer sein. Dann startet die Weboberfläche nicht. Falldaten sind nicht betroffen.
+
+Reparatur am Gerät (Tastatur oder SSH, root, ohne Internet; Port anpassen, falls geändert):
+
+```bash
+L=/opt/triagebox-current; R=$(readlink -f $L); D=/etc/systemd/system
+for u in forensic-triage-web.service forensic-triage-update@.service; do sed "s|@RUNTIME_ROOT@|$L|g" "$R/deploy/$u.in" >"$D/$u"; done
+cp "$R/deploy/forensic-triage-update-check.timer" $D/
+sed "s|@WEB_PORT@|8787|g" "$R/deploy/forensic-triage-nginx.conf.in" >/etc/nginx/sites-available/forensic-triage
+cp "$R/deploy/forensic-triage-journald.conf" /etc/systemd/journald.conf.d/forensic-triage.conf
+cp "$R/deploy/offline-update-allowed-signers" /etc/forensic-triage/offline-update-allowed-signers
+sync; systemctl daemon-reload; systemctl restart nginx forensic-triage-web
+```
+
+Danach das Update wiederholen. **Während dieses Updates das Gerät nicht vom Strom trennen.**
+
+## Von Hand auf die Vorversion zurückkehren
+
+Nur bei abgeschlossenem Update und ohne laufende Sichtung (root):
+
+```bash
+ln -sfn "$(readlink -f /opt/triagebox-current.previous)" /opt/triagebox-current
+systemctl restart forensic-triage-web.service
+```
+
+Geprüft für 91 → 90: Fälle, Einstellungen und Passphrase bleiben erhalten, die Dienstdateien von Alpha 91 funktionieren auch mit Alpha 90, und das Update auf 91 lässt sich erneut installieren.
+
 ## Wenn das Gerät „EINGRIFF AM GERÄT ERFORDERLICH“ meldet
 
 1. `journalctl -u triagebox-update-recovery -u 'forensic-triage-update@*' -b` lesen.

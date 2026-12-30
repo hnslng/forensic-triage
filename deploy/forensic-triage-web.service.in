@@ -13,6 +13,9 @@ Type=simple
 # and the archive parser can no longer switch to its unprivileged user.
 WorkingDirectory=@RUNTIME_ROOT@
 EnvironmentFile=-/etc/forensic-triage/triage.env
+# The Alpha 90 updater writes the system files without forcing them to disk. Do that with the first
+# start of the new release; otherwise a power loss up to 30 s later leaves them empty.
+ExecStartPre=-/usr/bin/sync -f /etc/systemd/system
 ExecStart=@RUNTIME_ROOT@/.venv/bin/forensic-triage-web --web-root=@RUNTIME_ROOT@/web
 Restart=on-failure
 RestartSec=2

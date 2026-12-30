@@ -514,3 +514,8 @@ def test_status_is_readable_by_the_dashboard(device, monkeypatch):
 def test_crashing_release_cannot_block_the_start_of_the_previous_one():
     unit = (Path(__file__).resolve().parents[1] / "deploy/forensic-triage-web.service.in").read_text()
     assert "\nStartLimitIntervalSec=0\n" in unit.partition("[Service]")[0]
+
+
+def test_first_start_of_the_new_release_forces_system_files_to_disk():
+    service = (Path(__file__).resolve().parents[1] / "deploy/forensic-triage-web.service.in").read_text().partition("[Service]")[2]
+    assert "\nExecStartPre=-/usr/bin/sync -f /etc/systemd/system\nExecStart=" in service
