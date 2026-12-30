@@ -13,7 +13,7 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 | 2 | Abhängigkeiten nur mit Hashliste aus dem signierten Release ([Einzelheiten](dependencies.md)) | **abgeschlossen**, Grenzen siehe Risiken |
 | 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | **abgeschlossen** |
 | 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung ([Einzelheiten](update-recovery.md)) | **abgeschlossen**, Grenzen siehe unten |
-| 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing | offen |
+| 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing ([Einzelheiten](root-helper.md)) | **abgeschlossen**, Helfer ausgeschaltet |
 | 6 | Abnahme Alpha 91 (Update 90 → 91 praktisch nachgewiesen) | offen |
 | 7–11 | Alpha 92: Aktivierung der Privilegientrennung | offen |
 
@@ -24,6 +24,36 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 - Der Archivparser behandelt einen Aufrufer ohne root nicht mehr als abgesichert. Ohne systemd-Sandbox wird nichts geparst. Unit-Tests nutzen einen ausdrücklichen Testschalter; mit diesem Schalter verweigert der Webdienst den Start. Das alte Parserprotokoll verweigert die Arbeit ohne Rechteabgabe.
 - Korrektur am Alpha-90-Selbsttest der Parser-Sandbox: Leere Mountpunkt-Bäume, die systemd von früheren Läufen im Sandbox-Wurzelverzeichnis hinterlässt, galten als Isolationsfehler, so dass das Ergebnis von früheren Läufen abhing. Akzeptiert werden nur Bäume aus root-eigenen Verzeichnissen ohne Dateien, Links oder Geräte.
 - Betriebsmodell unverändert: Der Dienst läuft weiter als root. Für gültige Eingaben verhalten sich alle Aufrufe wie in Alpha 90.
+
+## Testergebnisse AP5 (Commit `9cdf2e8`)
+
+| Prüfung | Umgebung | Ergebnis |
+|---|---|---|
+| pytest | macOS | 912 bestanden, 11 übersprungen |
+| CI-Stufe `quick` / `linux` | DEV-VM | **PASS** (915/8) / **PASS** (921/2, als root) |
+| Zufällig veränderte Anfragen an die Prüflogik | macOS, vor dem Commit | 3 × 100.000 ohne Absturz oder Systemaktion |
+| Dasselbe über den echten Socket | DEV-VM | 18.767 Nachrichten, nur feste Fehlercodes, kein Neustart des Helfers, keine Systemaktion |
+| Fremder Benutzer, root, Systemdatenträger, alte Verbindungsnummer, falsche Größe, Pfad, Partition, Zusatzfeld, Übergröße, Deskriptor, eingehängtes Medium, laufende Sichtung | DEV-VM | alle abgewiesen |
+| Auswerfen von FAT32, exFAT, NTFS, ext4 und USB-CD (synthetisch) | DEV-VM | bestanden, Images unverändert |
+| Echter Neustart über den Helfer | DEV-VM, vor dem Commit | ausgeführt |
+| Update von Alpha 90: dreimal nicht startende Version (online), einmal erfolgreich (offline) | DEV-VM | alter Stand läuft wieder; Helfer installiert und ausgeschaltet |
+| Update, das den Helfer einschaltet: Fehlschlag und Erfolg | DEV-VM | Helfer danach aus bzw. an |
+| 37 Abbrüche während dieses Updates, 15 mit hartem Neustart | DEV-VM, `822163d` | 37 von 37 eindeutig alt oder neu |
+| Sechs Updates, während sich systemd alle zwei Sekunden neu lädt | DEV-VM, `822163d` | alle abgebrochen, alter Stand vollständig wiederhergestellt |
+
+Nach `822163d` änderte sich am Produkt nur die Dienstdatei des Webdienstes (`StartLimitIntervalSec=0`).
+
+Durch die Tests gefunden und behoben:
+
+- Der Updater von Alpha 90 schaltet nach einem Fehlschlag richtig zurück, sein letzter Startbefehl konnte aber am Startlimit von systemd scheitern; die Weboberfläche blieb dann aus. Behoben über die Dienstdatei von Alpha 91.
+- Die Ablehnung eines fremden Aufrufers ging verloren, wenn dessen Nachricht ungelesen blieb.
+- Auswerfen eines schreibgeschützt gesetzten Mediums braucht `CAP_SYS_RAWIO`.
+
+**Offen aus AP5:**
+
+- `reactivate` ist nicht als wirksam nachgewiesen: Der simulierte Stick kommt danach nicht zurück, auch nicht mit `eject -t` und vollen Rechten. Echte Sticks sind zu prüfen.
+- Raspberry Pi (ARM64, systemd 252) ist nicht geprüft.
+- `start_scan`, `job_status` und `cancel_scan` sind nur Protokoll; Aufträge folgen mit AP8.
 
 ## Testergebnisse AP4 (Commit `f95b017`)
 
@@ -46,7 +76,7 @@ Durch die Abbruchtests gefunden und behoben: liegengebliebener Link `…-current
 
 **Offen aus AP4:**
 
-- Im ersten Lauf (`2da6611`) lehnte der Updater einmal ein Update mit „WIEDERHERSTELLUNGSDIENST KONNTE NICHT EINGERICHTET WERDEN“ ab. Der alte Stand blieb unverändert. Ursache nicht nachgewiesen (Protokoll war rotiert); das inzwischen aufgehobene Startlimit ist nur eine Vermutung. In über 200 weiteren Updates nicht wieder aufgetreten.
+- Im ersten Lauf (`2da6611`) lehnte der Updater einmal ein Update mit „WIEDERHERSTELLUNGSDIENST KONNTE NICHT EINGERICHTET WERDEN“ ab. Der alte Stand blieb unverändert. Ursache nicht nachgewiesen (Protokoll war rotiert); das inzwischen aufgehobene Startlimit ist nur eine Vermutung. In über 200 weiteren Updates nicht wieder aufgetreten. Neue, ebenfalls unbewiesene Vermutung aus AP5: eine gleichzeitige Aktualisierung von systemd durch Debian.
 - Der harte Neustart per sysrq verliert ungeschriebene Daten der VM, aber nicht den Schreibcache des Hosts oder eines Datenträgers. Echter Stromausfall auf Raspberry Pi und SD-Karte ist nicht geprüft.
 
 ## Was AP3 ändert
@@ -92,7 +122,7 @@ Der erste Lauf auf `58c0058` schlug fehl: Reguläre Updates brachen ab, wenn der
 | Linux-Stufe, Läufe 2 und 3 | DEV-VM | Fehlschlag: Sandbox-Selbsttest und zwei Root-Tests wegen der zurückgelassenen Mountpunkte (siehe oben). Alle übrigen Schritte grün: 16 USB-Testmedien ohne Abweichung, Images unverändert, Parser-Sandbox unter dem echten Dienst-Sandboxing `SANDBOX OK`. |
 | Linux-Stufe, Lauf 4 (Commit `bcce66a`) | DEV-VM | **PASS**: alle sechs Schritte grün. Root-Tests 712 bestanden / 1 übersprungen (auch aus einer 0700-Kopie wie beim Updater), Sandbox-Selbsttest unter dem echten Dienst-Sandboxing ok, 16 USB-Testmedien ohne Abweichung und unverändert, Gerätezugriff unter systemd-Härtung ok. Lauf auf `bcce66a`; der anschließende Doku-Commit ändert keinen Code. |
 | Raspberry Pi / ARM64-Hardware | – | **nicht geprüft** (vor einer Einsatzfreigabe erforderlich) |
-| Update 90 → 91 | – | **ausstehend** (AP6) |
+| Update 90 → 91 | DEV-VM | erste Läufe in AP5 bestanden; vollständige Abnahme **ausstehend** (AP6) |
 | Telefone (adb, libimobiledevice, ifuse) mit echten Geräten | – | **ausstehend** |
 
 ## Offene Risiken (Auszug)
