@@ -2,6 +2,8 @@
 """Release acceptance, driven from the Mac against the DEV VM (see docs/local-ci.md).
 
 Runs the full and linux levels, then installation and update paths from DEV snapshots.
+A baseline older than the candidate's minimum_installed_version must refuse the direct update
+unchanged, then takes the published bridge release and the candidate afterwards.
 Every scenario starts with a snapshot rollback of the DEV VM; the VM is left on the
 CI snapshot. The LIVE VM is never touched.
 """
@@ -29,6 +31,7 @@ LATEST_VERSION = os.environ.get("TBX_LATEST_VERSION", "v0.2.0-alpha.88")
 EXTRA_BASELINES = [s for s in os.environ.get("TBX_EXTRA_BASELINES", "").split(",") if s.strip()]
 
 steps: list[dict] = []
+policy: dict = {}
 log_dir: Path
 
 
@@ -82,8 +85,25 @@ def upload(commit: str) -> bool:
     return run("Prüfling und Harness übertragen", [str(ENVDIR / "host/upload.sh"), commit])
 
 
+def python_version(tag: str) -> str:
+    return tag.removeprefix("v").replace("-alpha.", "a").replace("-beta.", "b").replace("-rc.", "rc")
+
+
+def order(version: str) -> tuple[int, ...]:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?", version)
+    if not match:
+        raise SystemExit(f"unerwartete Version {version}")
+    return (*map(int, match.group(1, 2, 3)), {"a": 0, "b": 1, "rc": 2, None: 3}[match[4]], int(match[5] or 0))
+
+
+def baseline_version() -> str:
+    seen = subprocess.run(dev("sudo -n tbx-itest run status"), capture_output=True, text=True).stdout
+    match = re.search(r"forensic-triage-web (\S+)", seen)
+    return match[1] if match else ""
+
+
 def installed(tag: str) -> bool:
-    version = tag.removeprefix("v").replace("-alpha.", "a").replace("-beta.", "b").replace("-rc.", "rc")
+    version = python_version(tag)
     return run(f"Installierter Dienst: Version {version}", dev("sudo -n tbx-itest run status"),
                (rf"forensic-triage-web {re.escape(version)}\n", r"(?m)^active\nactive$"))
 
@@ -108,6 +128,20 @@ def update_path(kind: str, base: str, label: str, tag: str, published: bool, com
     if not run(f"Testfalldaten vor dem {kind}-Update anlegen", dev("sudo -n tbx-itest run preserve before"),
                (r"PRESERVE vorher",)):
         return
+    present = baseline_version()
+    if not present:
+        steps.append({"name": f"Installierte Version auf {base}", "status": "failed", "seconds": 0})
+        return
+    label = f"{label} ({present})"
+    if order(present) < order(policy.get("minimum_installed_version", "0.0.0")):
+        bridge = policy["bridge_release"]
+        if not run(f"Direktes {kind}-Update {label} wird ohne Änderung abgelehnt",
+                   dev(f"sudo -n tbx-itest run direct-refused {kind.lower()} {tag}"), (r"DIRECT REFUSED: ok",)):
+            return
+        if not run(f"Zwischenupdate auf {bridge} (veröffentlichtes Offline-Paket) {label}", dev("sudo -n tbx-itest run bridge"),
+                   (r"BRIDGE: ok",)) or not installed(bridge):
+            return
+        label += f" über {bridge}"
     suite = "online-update" if kind == "Online" else f"offline-update {tag}"
     if run(f"{kind}-Update {label} ({base})", dev(f"sudo -n tbx-itest run {suite}"), (r"STATE=installed",)):
         installed(tag)
@@ -117,7 +151,7 @@ def update_path(kind: str, base: str, label: str, tag: str, published: bool, com
 
 
 def main() -> int:
-    global log_dir
+    global log_dir, policy
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ref", nargs="?", default="HEAD")
     parser.add_argument("--skip-suites", action="store_true", help="full/linux nicht erneut ausführen (Bericht vermerkt es)")
@@ -129,6 +163,8 @@ def main() -> int:
         raise SystemExit(f"unerwartete Version {raw}")
     channel = {"a": "alpha", "b": "beta", "rc": "rc"}[match[2]]
     tag = f"v{match[1]}-{channel}.{match[3]}"
+    if git("ls-tree", commit, "deploy/release-policy.json"):
+        policy = json.loads(git("show", f"{commit}:deploy/release-policy.json"))
     published = git("ls-remote", "origin", f"refs/tags/{tag}^{{}}").split("\t")[0] == commit
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_dir = ENVDIR / "reports/release" / f"{stamp}-{commit[:7]}"
