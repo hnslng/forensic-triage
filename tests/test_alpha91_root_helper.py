@@ -533,8 +533,8 @@ def test_service_survives_clients_that_disappear(helper, host, tmp_path):
             client.connect(path)
             client.send(raw)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect(path)  # waits while the queue is full; with a timeout it would fail at once
         client.settimeout(20)
-        client.connect(path)
         client.send(raw)
         assert json.loads(client.recv(4096))["error"] == "E_UNKNOWN_JOB"
 

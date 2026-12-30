@@ -45,9 +45,11 @@ Es gibt **keine** Shell-Befehle. Erlaubte Schritte:
 | `ensure_user` | `useradd --system`, ohne Home, Shell `nologin`, ohne Zusatzgruppen | Name wie oben; vorhandener Benutzer mit UID 0, < 100 oder ≥ 60000 wird abgewiesen |
 | `ensure_directory` | Verzeichnis anlegen, Eigentümer und Rechte setzen (`O_NOFOLLOW`, `fchown`) | nur unter `/var/lib/triagebox-*`, `/var/lib/forensic-triage/`, `/etc/forensic-triage/`; keine weltbeschreibbaren Rechte |
 | `install_file` | Datei aus `deploy/migrations/files/` atomar installieren, Original sichern | Ziele nur `/etc/forensic-triage/*.conf|json|env`, `/etc/systemd/system/triagebox-*.service|socket|timer`, Drop-ins von `forensic-triage-*` |
+| `install_unit` (ab Alpha 91) | Unit wie `install_file`, Rechte `0644`; `@RUNTIME_ROOT@` wird durch den Laufzeitlink des Geräts ersetzt | nur `/etc/systemd/system/triagebox-*`; der Laufzeitlink muss vorhanden sein |
 | `daemon_reload` | `systemctl daemon-reload` | – |
+| `enable_unit` (ab Alpha 91) | `systemctl enable --now` | nur `triagebox-*`, keine Vorlagen (`@`) |
 
-Prüfschritte (`verify`): `group_exists`, `user_exists` (auch: keine Login-Shell, keine Zusatzgruppen), `directory` (Eigentümer, Rechte), `file_matches` (Inhalt und Rechte). Kein symbolischer Link in Zielpfaden. Systemprogramme werden mit festem `PATH=/usr/sbin:/usr/bin:/sbin:/bin` aufgerufen.
+Prüfschritte (`verify`): `group_exists`, `user_exists` (auch: keine Login-Shell, keine Zusatzgruppen), `directory` (Eigentümer, Rechte), `file_matches` und `unit_matches` (Inhalt und Rechte), `unit_active` (aktiviert und laufend). Kein symbolischer Link in Zielpfaden. Systemprogramme werden mit festem `PATH=/usr/sbin:/usr/bin:/sbin:/bin` aufgerufen.
 
 ## Ablauf im Updater
 
