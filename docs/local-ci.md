@@ -36,7 +36,7 @@ Exit-Codes: `0` bestanden (auch mit ausschließlich bekannten oder als instabil 
 - Workflow-Schritt **„Archive parser sandbox starts from inside the real web service sandbox“** (Stufe `linux`): startet `python -m forensic_triage.parser_sandbox selftest` in einer transienten Unit mit den Härtungsoptionen der Web-Unit und prüft UID, Capabilities, seccomp, Netz und Dateisystemsicht beider Parserarten.
 - Root-Tests in `tests/test_alpha90_parser_isolation.py` laufen nur als root auf einem systemd-Host (DEV-VM, Testlauf des Updaters) gegen die echte Sandbox.
 - Harness-Suite `mtest` (nur DEV-VM): unveröffentlichtes Demo-Folgerelease `v0.2.0-alpha.900` mit einer echten, isolierten Systemmigration, signiert mit einem in der VM erzeugten Testschlüssel; Varianten für manipulierte, falsch signierte und fehlerhafte Migrationen.
-- Ab Alpha 91 prüft die Release-Abnahme das Zwischenupdate: Verlangt die Richtlinie des Prüflings eine neuere Ausgangsversion als die des Snapshots, muss das direkte Update ohne jede Änderung abgelehnt werden; danach folgen das veröffentlichte Offline-Paket des Zwischenreleases (`TBX_BRIDGE`) und das Update auf den Prüfling. Der Prüfling wird in der VM mit einem dort erzeugten Testschlüssel signiert.
+- Leere Werte für `TBX_SNAPSHOT_PREVIOUS` und `TBX_SNAPSHOT_LATEST` lassen die Updates von älteren Releases weg (Alpha 91: nur Neuinstallation und Updates ab 91).
 - `TBX_EXTRA_BASELINES` ergänzt die Release-Abnahme um weitere Ausgangsstände (z. B. Alpha 85 und Alpha 89).
 
 ## Zuordnung zum Workflow

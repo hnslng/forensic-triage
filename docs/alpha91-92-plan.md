@@ -68,7 +68,7 @@ Browser ── nginx ── triagebox-web (keine Capabilities, keine Geräte)
 | 3 | Getrennte Bereiche: Upload-Spool (web-schreibbar), Konfiguration, privilegierter Migrations-/Wiederherstellungsbereich (nur root); Updater schreibt nie als root über web-beschreibbare Pfade | Pfadtest mit Symlinks in Spool und Einstellungen; root folgt keinem |
 | 4 | Rückfallfähiger Updater: Transaktionsjournal (fsync) mit Sicherung aller Dienstdateien, nginx/journald, Prüfschlüssel, Benutzer/Gruppen, Eigentümer, Konfiguration und Laufzeitlink; Wiederherstellungsdienst beim Booten vor dem Webdienst; Healthcheck auch für den Helfer | Stromausfall/`SIGKILL` an jedem Schritt (systematisch, VM hart aus) führt nach dem Neustart deterministisch zum alten oder neuen, vollständigen Zustand |
 | 5 | Root-Helfer vorbereitet (Protokoll, Schema, `SO_PEERCRED`, Sperren, Audit), installiert, aber **nicht** von Scan/Web genutzt | Negativtests und Fuzzing: unbekannte Befehle, fremde Benutzer, Systemdatenträger, Identitätswechsel, Übergröße abgewiesen |
-| 6 | Abnahme Alpha 91: Update 90 → 91 online und offline praktisch nachgewiesen (85–89 über 90), Rückfall 91 → 90, Wiederherstellungstests | Abnahmebericht; Veröffentlichung nur nach ausdrücklicher Freigabe |
+| 6 | Abnahme Alpha 91 (Umfang am 30.12.2026 gekürzt): Neuinstallation, Updates ab 91 online und offline, Abbruch-, Fälschungs- und Wiederherstellungstests. Updates von Alpha 90 und älter entfallen | Abnahmebericht; Veröffentlichung nur nach ausdrücklicher Freigabe |
 
 Alpha 91 bleibt **Systemgeneration 1 und rückwärtskompatibel**: Der Alpha-90-Updater, der das Update auf 91 ausführt, hat noch keinen Wiederherstellungsmechanismus. Deshalb bringt 91 nur Additives mit, das Alpha 90 nicht stört.
 
@@ -97,7 +97,7 @@ Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`
 - Webdienst, Scan, TSK, Parser nachweislich nicht UID 0.
 - Helfer nimmt nur die dokumentierten Befehle an.
 - Unverändert: Schreibschutz, Identitätsbindung, Teilinventar und Wiederaufnahme, Aktionssperren, Parser-Sandbox, historische Fälle, Zugangsdaten.
-- Online und offline von Alpha 90; von 85–89 über das Zwischenupdate Alpha 90.
+- Neuinstallation sowie Updates online und offline ab Alpha 91 (Altversionen entfallen, Entscheidung 30.12.2026).
 - Pi: Vor Einsatzfreigabe Abnahme auf ARM64 (systemd 252) – nicht aus VM-Werten ableitbar.
 
 ## 8. Exakt nächster Schritt
