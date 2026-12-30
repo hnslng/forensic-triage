@@ -349,6 +349,19 @@ def test_interrupted_recovery_can_be_repeated(tmp_path, monkeypatch, references,
         shutil.rmtree(system.root)
 
 
+@pytest.mark.parametrize("raw", ["", "MESSAGE='X'\n"])
+def test_status_lost_in_a_power_cut_is_reported_as_interrupted(device, raw):
+    put(device.root, STATUS, raw)
+    settle(device)
+    assert status(device)["STATE"] == "error" and "UNVERÄNDERT" in status(device)["MESSAGE"]
+
+
+def test_updater_forces_its_status_to_disk():
+    script = (Path(__file__).resolve().parents[1] / "scripts/update_triagebox.sh").read_text(encoding="utf-8")
+    body = script.split("write_status() {", 1)[1].split("\n}\n", 1)[0]
+    assert body.index('sync "${STATE_FILE}.new"') < body.index("mv -f") < body.index('sync "$(dirname "$STATE_FILE")"')
+
+
 def test_interrupted_preparation_does_not_stay_installing(device):
     put(device.root, STATUS, "STATE=installing\nMESSAGE='WIRD VORBEREITET'\nAVAILABLE_VERSION=v1\nCURRENT_VERSION=0.2.0a90\n")
     put(device.root, f"{PRIVATE}/update-work.123/offline-update.tbu", "rest")

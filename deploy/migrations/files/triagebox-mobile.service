@@ -5,6 +5,8 @@ Requires=triagebox-mobile.socket
 After=triagebox-mobile.socket systemd-udevd.service
 # Restarted together with the web service, so an update or a rollback never leaves old code running.
 PartOf=forensic-triage-web.service
+# After a manual return to Alpha 91 the unit is still installed, but that release has no such service.
+ConditionPathExists=@RUNTIME_ROOT@/src/forensic_triage/mobile_service.py
 
 [Service]
 Type=simple

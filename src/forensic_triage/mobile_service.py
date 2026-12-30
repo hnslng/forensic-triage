@@ -375,9 +375,31 @@ def read_root_key(path: str = ROOT_KEY, owner: int = 0) -> bytes:
         return stream.read(MAX_KEY)
 
 
+def stop_root_servers(proc: str = "/proc", kill: Callable[[int, int], None] = os.kill) -> list[int]:
+    """End ADB servers of root. Older releases left one behind after an installation or update (started by
+    their tests); it keeps every phone to itself until the next reboot."""
+    found = []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat(f"{proc}/{name}").st_uid != 0 or os.path.basename(os.readlink(f"{proc}/{name}/exe")) != "adb":
+                continue
+            with open(f"{proc}/{name}/cmdline", "rb") as stream:
+                if b"fork-server" not in stream.read(4096).split(b"\0"):
+                    continue
+            kill(int(name), signal.SIGTERM)
+            found.append(int(name))
+        except OSError:
+            continue  # ended in the meantime
+    return found
+
+
 def prepare(*, setup: str = SETUP, rule: str = UDEV_RULE, key: str = ROOT_KEY, gid: int | None = None, owner: int = 0,
-            run: Callable[..., Any] = subprocess.run) -> None:
+            run: Callable[..., Any] = subprocess.run, stop: Callable[[], list[int]] = stop_root_servers) -> None:
     """Root part. Writes only below root-owned directories in ``/run``."""
+    if stop():
+        print("ADB-Server von root beendet (Rest einer früheren Version oder von Hand gestartet)", flush=True)
     group = grp.getgrnam(USER).gr_gid if gid is None else gid
     os.makedirs(setup, mode=0o750, exist_ok=True)
     os.chown(setup, -1, group)

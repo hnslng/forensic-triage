@@ -258,7 +258,7 @@ def _prepare(tmp_path, key, calls=None):
         (calls if calls is not None else []).append(command)
         return subprocess.CompletedProcess(command, 0, "", "")
     ms.prepare(setup=str(tmp_path / "setup"), rule=str(tmp_path / "rules.d/70.rules"), key=str(key), gid=os.getgid(),
-               owner=os.getuid(), run=run)
+               owner=os.getuid(), run=run, stop=lambda: [])
 
 
 def test_prepare_places_code_key_and_rule_and_can_be_repeated(tmp_path):
@@ -274,6 +274,26 @@ def test_prepare_places_code_key_and_rule_and_can_be_repeated(tmp_path):
     assert {command[0] for command in calls} == {"udevadm"} and not any("--settle" in command for command in calls)
     rule = (tmp_path / "rules.d/70.rules").read_text()
     assert ":ff4201:" in rule and 'MODE="0660"' in rule and "0666" not in rule and "RUN" not in rule
+
+
+def test_only_adb_servers_of_root_are_ended(tmp_path, monkeypatch):
+    def process(number, program, *arguments):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        (folder / "exe").symlink_to(program)
+        (folder / "cmdline").write_bytes(b"\0".join(a.encode() for a in arguments) + b"\0")
+    adb = "/usr/lib/android-sdk/platform-tools/adb"
+    process(10, adb, "adb", "-L", "tcp:5037", "fork-server", "server", "--reply-fd", "4")
+    process(11, adb, "adb", "devices")
+    process(12, "/usr/bin/python3", "python3", "fork-server")
+    process(13, adb, "adb", "-L", "x", "fork-server", "server")
+    (tmp_path / "self").mkdir()
+    (tmp_path / "14").mkdir()
+    real, own = os.stat, str(tmp_path / "13")
+    monkeypatch.setattr(ms.os, "stat", lambda path, *a, **k: os.stat_result(
+        (0, 0, 0, 0, 995 if str(path) == own else 0, 0, 0, 0, 0, 0)) if str(path).startswith(str(tmp_path)) else real(path, *a, **k))
+    killed = []
+    assert ms.stop_root_servers(str(tmp_path), lambda pid, number: killed.append(pid)) == [10] == killed
 
 
 def test_only_a_regular_key_of_root_is_taken_over(tmp_path):
@@ -307,7 +327,8 @@ def test_units_give_the_service_usb_and_nothing_else():
     unit = (UNITS / "triagebox-mobile.service").read_text(encoding="utf-8").splitlines()
     for wanted in ("User=triagebox-mobile", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "ProtectSystem=strict",
                    "PrivateNetwork=yes", "DevicePolicy=closed", "PartOf=forensic-triage-web.service",
-                   "ReadWritePaths=/var/lib/triagebox-mobile"):
+                   "ReadWritePaths=/var/lib/triagebox-mobile",
+                   "ConditionPathExists=@RUNTIME_ROOT@/src/forensic_triage/mobile_service.py"):
         assert wanted in unit, wanted
     assert [entry for entry in unit if entry.startswith("DeviceAllow=")] == ["DeviceAllow=char-usb_device rw"]
     assert not any(entry.startswith("SupplementaryGroups") for entry in unit)

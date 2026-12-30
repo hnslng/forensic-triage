@@ -75,7 +75,10 @@ write_status() {
       printf 'CURRENT_VERSION=%q\n' "$current"
       printf 'UPDATED_AT=%q\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } >"${STATE_FILE}.new"
+    # Durable: a power loss must not leave an empty status behind.
+    sync "${STATE_FILE}.new"
     mv -f "${STATE_FILE}.new" "$STATE_FILE"
+    sync "$(dirname "$STATE_FILE")"
   )
 }
 

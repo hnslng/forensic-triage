@@ -44,6 +44,6 @@ Nach einem fehlgeschlagenen Update schaltet der Updater den Dienst ab. Wurde er 
 
 ## Grenzen
 
-- **Kein `adb` von Hand als root starten.** Dessen Server belegt das Telefon, der Dienst sieht es dann nicht. Abhilfe: `sudo adb kill-server`.
+- **Kein `adb` von Hand als root starten.** Dessen Server belegt das Telefon. Der Dienst beendet solche Server nur bei seinem eigenen Start (auch den Rest, den Alpha 91 nach der Installation hinterlässt). Abhilfe: `sudo adb kill-server`.
 - Der Socket von `usbmuxd` bleibt für andere lokale Benutzer erreichbar.
 - Geprüft mit einem nachgebildeten Android-Telefon, das das ADB-Protokoll über USB spricht. **Nicht geprüft:** echte Android-Telefone, iPhones (Kopplung, App-Liste), Raspberry Pi.

@@ -422,7 +422,8 @@ class Transaction:
                 continue
             if len(parsed) == 1 and "=" in parsed[0]:
                 key, _, fields[key] = parsed[0].partition("=")
-        if fields.get("STATE") in {"installing", "checking"}:
+        # Without a state: the write itself was cut off (updaters before Alpha 92 did not force it to disk).
+        if fields.get("STATE", "") in {"", "installing", "checking"}:
             self.write_status({"status": status}, "error", "UPDATE UNTERBROCHEN – BISHERIGE VERSION UNVERÄNDERT",
                               fields.get("AVAILABLE_VERSION", ""), fields.get("CURRENT_VERSION", ""))
             self.log("Unterbrochene Vorbereitung eines Updates erkannt; am System wurde nichts geändert.")
