@@ -1,9 +1,10 @@
 {
   "format": "triagebox-release-policy-v1",
   "updater_generation": 3,
-  "minimum_updater_generation": 1,
-  "minimum_installed_version": "0.2.0a85",
+  "minimum_updater_generation": 2,
+  "minimum_installed_version": "0.2.0a90",
+  "bridge_release": "v0.2.0-alpha.90",
   "system_generation": 1,
   "compatible_system_generations": [1, 1],
-  "migrations": []
+  "migrations": ["0001-root-helper"]
 }

@@ -359,3 +359,71 @@ def test_this_release_starts_only_after_its_own_migrations(tmp_path):
     required = load_policy((root / "deploy/release-policy.json").read_bytes())["migrations"]
     ready, reason = sm.readiness(root, tmp_path / "none.json")
     assert ready is (not required), reason
+
+
+# ------------------------------------------------------------------ units (Alpha 91 AP5)
+
+HELPER_UNIT = {
+    **MIGRATION, "id": "0002-test-unit",
+    "steps": [{"op": "install_unit", "source": "deploy/migrations/files/triagebox-demo.socket",
+               "target": "/etc/systemd/system/triagebox-demo.socket"},
+              {"op": "daemon_reload"}, {"op": "enable_unit", "name": "triagebox-demo.socket"}],
+    "verify": [{"op": "unit_matches", "source": "deploy/migrations/files/triagebox-demo.socket",
+                "target": "/etc/systemd/system/triagebox-demo.socket"},
+               {"op": "unit_active", "name": "triagebox-demo.socket"}],
+}
+
+
+def unit_runner(tmp_path, system, runtime="/opt/triagebox-test-current"):
+    release, trusted = make_release(tmp_path, HELPER_UNIT)
+    source = release / "deploy/migrations/files/triagebox-demo.socket"
+    source.write_text("[Service]\nExecStart=@RUNTIME_ROOT@/x\n")
+    trusted["deploy/migrations/files/triagebox-demo.socket"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    state_path = tmp_path / "state" / "system-migrations.json"
+    return sm.Runner(release, state_path, "v0.2.0-alpha.91", "0.2.0a90", trusted, ops=system, log=lambda _m: None,
+                     backup_root=tmp_path / "state" / "backups", runtime_root=runtime)
+
+
+@pytest.fixture
+def units(system):
+    (system.root / "opt").mkdir()
+    (system.root / "opt/triagebox-test-current").symlink_to("/opt/x")
+    (system.root / "etc/systemd/system").mkdir(parents=True)
+    system.unit_state = lambda name: (["systemctl", "enable", "--now", name] in system.calls,) * 2
+    return system
+
+
+def test_unit_is_installed_with_the_runtime_link_and_enabled(tmp_path, units):
+    unit_runner(tmp_path, units).apply()
+    target = units.root / "etc/systemd/system/triagebox-demo.socket"
+    assert target.read_text() == "[Service]\nExecStart=/opt/triagebox-test-current/x\n"
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert units.calls == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "triagebox-demo.socket"]]
+    assert state(tmp_path)["migrations"]["0002-test-unit"]["created"] == ["unit:triagebox-demo.socket"]
+
+
+@pytest.mark.parametrize("runtime", ["/opt/missing", "/opt", "relative", "/opt/../etc", "/opt/x\nUser=y", "/opt/a b"])
+def test_unit_needs_an_existing_runtime_link(tmp_path, units, runtime):
+    with pytest.raises(sm.MigrationError, match="Laufzeitlink"):
+        unit_runner(tmp_path, units, runtime).apply()
+    assert units.calls == [] and list((units.root / "etc/systemd/system").iterdir()) == []
+
+
+def test_unit_that_does_not_run_needs_recovery(tmp_path, units):
+    units.unit_state = lambda _name: (True, False)
+    with pytest.raises(sm.MigrationError, match="nicht aktiv"):
+        unit_runner(tmp_path, units).apply()
+    assert state(tmp_path)["migrations"]["0002-test-unit"]["state"] == "recovery_required"
+
+
+@pytest.mark.parametrize("step", [
+    {"op": "enable_unit", "name": "ssh.service"}, {"op": "enable_unit", "name": "triagebox-x@.service"},
+    {"op": "enable_unit", "name": "../triagebox-x.service"}, {"op": "enable_unit", "name": "forensic-triage-web.service"},
+    {"op": "install_unit", "source": "deploy/migrations/files/x", "target": "/etc/systemd/system/ssh.service"},
+    {"op": "install_unit", "source": "deploy/migrations/files/x", "target": "/etc/forensic-triage/x.conf"},
+    {"op": "install_unit", "source": "deploy/migrations/files/x", "target": "/etc/systemd/system/triagebox-x.service",
+     "mode": 0o777},
+])
+def test_unit_steps_accept_only_own_units(step):
+    with pytest.raises(sm.MigrationError):
+        sm.validate_migration({**HELPER_UNIT, "steps": [step]}, "0002-test-unit", "0.2.0a91")

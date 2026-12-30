@@ -51,7 +51,8 @@ OWN_NAME = re.compile(r"(forensic-triage|triagebox)[-@.].*")
 ACCOUNT = re.compile(r"triagebox-[a-z][a-z0-9-]{0,21}")
 SAFE_ROOT = re.compile(r"/[A-Za-z0-9._/@+-]+")
 # Migration steps whose effects the saved state covers completely.
-COVERED_OPERATIONS = {"ensure_group", "ensure_user", "ensure_directory", "install_file", "daemon_reload"}
+COVERED_OPERATIONS = {"ensure_group", "ensure_user", "ensure_directory", "install_file", "install_unit",
+                      "daemon_reload", "enable_unit"}
 # Left behind by a write that was cut off: this module and system_migrations (mkstemp).
 TEMPORARY = re.compile(r"\..+\.tbx-[0-9a-f]{12}|\.(system-migrations|triagebox-migration)\.[a-z0-9_]{8}")
 MAX_SAVED_BYTES = 64 * 1024 * 1024
@@ -371,7 +372,7 @@ class Transaction:
         self.system.sync()  # the prepared release tree must survive a power loss as well
         journal = {"format": FORMAT, "id": secrets.token_hex(8), "target": target, "previous_version": previous_version,
                    "started_at": _now(), "paths": paths, "entries": entries, "accounts": self.system.accounts(),
-                   "uncovered": uncovered}
+                   "active_units": self._active_units(entries), "uncovered": uncovered}
         self._save(journal, "prepared", staging)
         os.rename(self.system.path(staging), self.system.path(self.directory))
         self.system.fsync_directory(self.private)
@@ -448,6 +449,17 @@ class Transaction:
         except (OSError, ValueError, AttributeError):
             return list(journal["uncovered"])
         return [name for name in journal["uncovered"] if now.get(name, {}).get("state") not in {None, "failed"}]
+
+    def _own_units(self, entries: dict[str, Any]) -> list[str]:
+        """Saved units of this project that can run, sockets first (a socket would restart its service)."""
+        names = [os.path.basename(path) for path in entries if os.path.dirname(path) == UNITS]
+        return sorted((name for name in names if name.startswith("triagebox-") and name != RECOVERY_UNIT and "@" not in name
+                       and name.endswith((".service", ".socket", ".timer"))),
+                      key=lambda name: (not name.endswith(".socket"), name))
+
+    def _active_units(self, entries: dict[str, Any]) -> list[str]:
+        return [name for name in self._own_units(entries)
+                if self.system.run("systemctl", "is-active", "--quiet", name).returncode == 0]
 
     def _new_units(self, entries: dict[str, Any], current: dict[str, Any]) -> list[str]:
         return [os.path.basename(path) for path in current
@@ -547,6 +559,11 @@ class Transaction:
         run("systemctl", "daemon-reload")
         if any("journald.conf" in path for path in changed):
             run("systemctl", "restart", "--no-block", "systemd-journald.service")
+        # Units the update switched on; at boot systemd may already have started them.
+        active = journal.get("active_units")
+        for name in self._own_units(journal["entries"]):
+            if active is not None and name not in active:
+                run("systemctl", "stop", *([] if live else ["--no-block"]), name)
         if not live:
             # Boot: the web service is ordered after this unit; waiting for it here would block.
             run("systemctl", "start", "--no-block", WEB_UNIT, "nginx.service", "forensic-triage-update-check.timer")
@@ -554,10 +571,8 @@ class Transaction:
         run("systemctl", "start", "forensic-triage-update-check.timer")
         if run("nginx", "-t").returncode == 0:
             run("systemctl", "reload-or-restart", "nginx.service")
-        for path in journal["entries"]:
-            name = os.path.basename(path)
-            if os.path.dirname(path) == UNITS and name.startswith("triagebox-") and name != RECOVERY_UNIT \
-                    and name.endswith((".service", ".socket")) and "@" not in name:
+        for name in self._own_units(journal["entries"]):
+            if not name.endswith(".timer"):
                 run("systemctl", "try-restart", name)
         active = run("systemctl", "is-active", "--quiet", WEB_UNIT).returncode == 0
         if journal.get("reached") != "prepared" or not active:

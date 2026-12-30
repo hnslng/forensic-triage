@@ -1,0 +1,14 @@
+# TRIAGE//BOX root helper (docs/root-helper.md). Alpha 91 installs this unit but does not enable it.
+[Unit]
+Description=TRIAGE//BOX root helper socket
+
+[Socket]
+ListenSequentialPacket=/run/triagebox-helper.sock
+# Alpha 91: root only. Alpha 92 opens it for the group of the unprivileged web service.
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

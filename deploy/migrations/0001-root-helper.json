@@ -1,0 +1,20 @@
+{
+  "format": "triagebox-system-migration-v1",
+  "id": "0001-root-helper",
+  "introduced_in": "0.2.0a91",
+  "description": "Installiert die Units des vorbereiteten Root-Helfers (triagebox-helper.socket und triagebox-helper.service). Sie werden in Alpha 91 weder aktiviert noch gestartet.",
+  "minimum_installed_version": "0.2.0a90",
+  "target_system_generation": 1,
+  "backward_compatible": true,
+  "requires": {"commands": ["systemctl"], "free_mb": 1},
+  "steps": [
+    {"op": "install_unit", "source": "deploy/migrations/files/triagebox-helper.service", "target": "/etc/systemd/system/triagebox-helper.service"},
+    {"op": "install_unit", "source": "deploy/migrations/files/triagebox-helper.socket", "target": "/etc/systemd/system/triagebox-helper.socket"},
+    {"op": "daemon_reload"}
+  ],
+  "verify": [
+    {"op": "unit_matches", "source": "deploy/migrations/files/triagebox-helper.service", "target": "/etc/systemd/system/triagebox-helper.service"},
+    {"op": "unit_matches", "source": "deploy/migrations/files/triagebox-helper.socket", "target": "/etc/systemd/system/triagebox-helper.socket"}
+  ],
+  "recovery": "Beide Dateien unter /etc/systemd/system löschen und systemctl daemon-reload ausführen. Ältere Releases verwenden sie nicht und werden durch sie nicht gestört."
+}

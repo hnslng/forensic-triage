@@ -446,6 +446,32 @@ def test_policy_accepts_only_own_units_for_the_health_check(units):
         release_trust.load_policy(json.dumps({**policy, "health_units": units}).encode())
 
 
+@pytest.mark.parametrize("live", [True, False])
+def test_rollback_stops_units_that_the_update_switched_on(device, live):
+    """The prepared helper of Alpha 91 is off; a failed update to Alpha 92 must leave it off."""
+    for name in ("triagebox-helper.service", "triagebox-helper.socket", "triagebox-other.service"):
+        put(device.root, f"{ut.UNITS}/{name}", "old")
+    original, active = device.run, {"triagebox-other.service", ut.WEB_UNIT, "nginx.service"}
+    device.run = lambda *c, **k: (subprocess.CompletedProcess(c, 3, "", "") if "is-active" in c and c[-1] not in active
+                                  else original(*c, **k))
+    begin(device)
+    assert transaction(device).load()["active_units"] == ["triagebox-other.service"]
+    device.link(f"{ut.UNITS}/multi-user.target.wants/triagebox-helper.socket", f"{ut.UNITS}/triagebox-helper.socket")
+    transaction(device).mark("switching")
+    device.calls.clear()
+    (device.root / "proc/4711/cwd").symlink_to(OLD)
+    assert transaction(device).recover(live=live, status=STATUS, reason="x") == 0
+    stops = [call for call in device.calls if call[1] == "stop"]
+    assert [call[-1] for call in stops] == ["triagebox-helper.socket", "triagebox-helper.service"]
+    assert all(("--no-block" in call) == (not live) for call in stops)
+    assert device.lstat(f"{ut.UNITS}/multi-user.target.wants/triagebox-helper.socket") is None
+
+
+def test_every_migration_step_can_be_undone_by_the_updater():
+    from forensic_triage.system_migrations import OPERATIONS
+    assert set(OPERATIONS) == ut.COVERED_OPERATIONS
+
+
 # ------------------------------------------------------------------ integration of the scripts
 
 def test_module_is_self_contained_and_runs_isolated():

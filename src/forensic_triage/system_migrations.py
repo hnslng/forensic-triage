@@ -59,6 +59,7 @@ ALLOWED_FILE_TARGETS = (
 )
 ALLOWED_COMMANDS = {"useradd", "groupadd", "systemctl", "7z", "7zz", "ssh-keygen", "nginx", "setpriv",
                     "systemd-run", "unshare", "mount", "blkid", "fls", "mmls", "fsstat"}
+DEFAULT_RUNTIME_ROOT = "/opt/triagebox-current"
 SAFE_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 MAX_MIGRATION_BYTES = 64 * 1024
 
@@ -163,18 +164,36 @@ def _check_source(value: object) -> str:
     return value
 
 
+def _check_unit_target(value: object) -> str:
+    target = _check_target(value)
+    if not target.startswith("/etc/systemd/system/triagebox-"):
+        raise MigrationError(f"Unzulässige Unit: {target[:80]}")
+    return target
+
+
+def _check_unit(value: object) -> str:
+    if not isinstance(value, str) or "@" in value or not UNIT_PATTERN.fullmatch(value):
+        raise MigrationError(f"Unzulässiger Unit-Name: {str(value)[:60]}")
+    return value
+
+
 OPERATIONS: dict[str, dict[str, Callable[[object], Any]]] = {
     "ensure_group": {"name": _check_name},
     "ensure_user": {"name": _check_name, "group": _check_name},
     "ensure_directory": {"path": _check_directory, "owner": _check_name, "group": _check_name, "mode": _check_mode},
     "install_file": {"source": _check_source, "target": _check_target, "mode": _check_mode},
+    # Unit file; @RUNTIME_ROOT@ is replaced by the runtime link of this device.
+    "install_unit": {"source": _check_source, "target": _check_unit_target},
     "daemon_reload": {},
+    "enable_unit": {"name": _check_unit},
 }
 CHECKS: dict[str, dict[str, Callable[[object], Any]]] = {
     "group_exists": {"name": _check_name},
     "user_exists": {"name": _check_name, "group": _check_name},
     "directory": {"path": _check_directory, "owner": _check_name, "group": _check_name, "mode": _check_mode},
     "file_matches": {"source": _check_source, "target": _check_target, "mode": _check_mode},
+    "unit_matches": {"source": _check_source, "target": _check_unit_target},
+    "unit_active": {"name": _check_unit},
 }
 
 
@@ -268,6 +287,13 @@ class SystemOps:
             raise MigrationError(f"{command[0]} schlug fehl: {(completed.stderr or completed.stdout).strip()[:200]}",
                                  changed=True)
 
+    def unit_state(self, name: str) -> tuple[bool, bool]:
+        """(enabled, active) of a unit."""
+        enabled, active = (subprocess.run(["systemctl", query, "--quiet", name], capture_output=True, timeout=60,
+                                          check=False, env={"PATH": SAFE_PATH, "LC_ALL": "C"}).returncode == 0
+                           for query in ("is-enabled", "is-active"))
+        return enabled, active
+
     def lstat(self, absolute: str) -> os.stat_result | None:
         try:
             return os.lstat(self._path(absolute))
@@ -332,7 +358,8 @@ class SystemOps:
 class Runner:
     def __init__(self, release_root: Path, state_path: Path, release_version: str, installed_version: str,
                  trusted_files: dict[str, str] | None, ops: SystemOps | None = None,
-                 log: Callable[[str], None] | None = None, backup_root: Path | None = None):
+                 log: Callable[[str], None] | None = None, backup_root: Path | None = None,
+                 runtime_root: str | None = None):
         self.release_root = Path(release_root)
         self.state_path = state_path
         self.release_version = release_version
@@ -342,6 +369,8 @@ class Runner:
         self.ops = ops or SystemOps()
         self.log = log or (lambda message: print(message, flush=True))
         self.backup_root = backup_root or state_path.parent / "migration-backups"
+        self.runtime_root = runtime_root or os.environ.get("FORENSIC_TRIAGE_RUNTIME_LINK", "").strip() or \
+            DEFAULT_RUNTIME_ROOT
 
     # -- loading
     def _trusted_bytes(self, relative: str, limit: int) -> bytes:
@@ -379,6 +408,13 @@ class Runner:
     def source(self, relative: str) -> bytes:
         return self._trusted_bytes(relative, 1024 * 1024)
 
+    def content(self, item: dict[str, Any]) -> tuple[bytes, int]:
+        """Bytes and mode of the file that a step installs or a check expects."""
+        raw = self.source(item["source"])
+        if item["op"] in {"install_unit", "unit_matches"}:
+            return raw.replace(b"@RUNTIME_ROOT@", self.runtime_root.encode()), 0o644
+        return raw, item["mode"]
+
     # -- checks
     def preconditions(self, migration: dict[str, Any]) -> None:
         if _version_order(_pep(self.installed_version)) < _version_order(migration["minimum_installed_version"]):
@@ -407,10 +443,15 @@ class Runner:
             if info is not None and not stat.S_ISDIR(info.st_mode):
                 raise MigrationError(f"{step['path']} existiert und ist kein Verzeichnis.")
             self.ops.no_symlink_parents(step["path"])
-        elif op == "install_file":
+        elif op in {"install_file", "install_unit"}:
             self.ops.no_symlink_parents(step["target"])
             self.ops.read_file(step["target"])  # refuses symbolic links and special files
             self.source(step["source"])
+            if op == "install_unit":
+                runtime = self.runtime_root
+                info = self.ops.lstat(runtime) if re.fullmatch(r"(/[A-Za-z0-9_][A-Za-z0-9._-]*)+", runtime) else None
+                if info is None or not stat.S_ISLNK(info.st_mode):
+                    raise MigrationError(f"Laufzeitlink der Installation fehlt: {runtime[:80]}")
 
     def check(self, item: dict[str, Any]) -> str | None:
         op = item["op"]
@@ -434,12 +475,15 @@ class Runner:
             if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (user.pw_uid, group.gr_gid, item["mode"]):
                 return f"Verzeichnis {item['path']} hat falsche Rechte"
             return None
-        if op == "file_matches":
+        if op in {"file_matches", "unit_matches"}:
+            content, mode = self.content(item)
             current = self.ops.read_file(item["target"])
             info = self.ops.lstat(item["target"])
-            if current != self.source(item["source"]) or info is None or stat.S_IMODE(info.st_mode) != item["mode"]:
+            if current != content or info is None or stat.S_IMODE(info.st_mode) != mode:
                 return f"Datei {item['target']} entspricht nicht dem Release"
             return None
+        if op == "unit_active":
+            return None if self.ops.unit_state(item["name"]) == (True, True) else f"Dienst {item['name']} ist nicht aktiv"
         return f"unbekannte Prüfung {op}"
 
     # -- steps
@@ -479,19 +523,23 @@ class Runner:
             self.ops.make_directory(step["path"], user.pw_uid, group.gr_gid, step["mode"])
             if not existed:
                 record.setdefault("created", []).append(f"directory:{step['path']}")
-        elif op == "install_file":
-            content = self.source(step["source"])
+        elif op in {"install_file", "install_unit"}:
+            content, mode = self.content(step)
             if self.ops.read_file(step["target"]) != content:
                 backups = record.setdefault("backups", [])
                 if not any(b["target"] == step["target"] for b in backups):
                     backups.append(self._backup(migration_id, step["target"]))
-                self.ops.write_file(step["target"], content, step["mode"])
+                self.ops.write_file(step["target"], content, mode)
             else:
                 info = self.ops.lstat(step["target"])
-                if info and stat.S_IMODE(info.st_mode) != step["mode"]:
-                    self.ops.write_file(step["target"], content, step["mode"])
+                if info and stat.S_IMODE(info.st_mode) != mode:
+                    self.ops.write_file(step["target"], content, mode)
         elif op == "daemon_reload":
             self.ops.run(["systemctl", "daemon-reload"])
+        elif op == "enable_unit":
+            if self.ops.unit_state(step["name"]) != (True, True):
+                record.setdefault("created", []).append(f"unit:{step['name']}")
+                self.ops.run(["systemctl", "enable", "--now", step["name"]])
 
     def restore_files(self, record: dict[str, Any]) -> bool:
         """Put replaced files back; True when every replaced file is verifiably original again."""

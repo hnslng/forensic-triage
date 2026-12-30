@@ -331,7 +331,8 @@ done
 write_status "installing" "SYSTEMMIGRATIONEN WERDEN GEPRÜFT" "$target" "$current_version"
 failure_message="SYSTEMMIGRATION FEHLGESCHLAGEN"
 set +e
-"$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" apply \
+FORENSIC_TRIAGE_RUNTIME_LINK="$RUNTIME_LINK" \
+  "$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" apply \
   --release-root "$candidate" --release-version "$target" --installed-version "$current_version" \
   --allowed-signers "$ALLOWED_SIGNERS"
 migration_result=$?
@@ -374,6 +375,8 @@ rm -f -- "${RUNTIME_LINK}.next"
 ln -s "$candidate" "${RUNTIME_LINK}.next"
 mv -Tf "${RUNTIME_LINK}.next" "$RUNTIME_LINK"
 systemctl restart forensic-triage-web.service
+# A running root helper must not keep the code of the previous release (no effect while it is stopped).
+systemctl try-restart triagebox-helper.service
 systemctl reload nginx.service
 # Healthy: the service runs from the new release and answers, and every unit named in the signed
 # release policy (health_units, e.g. the root helper from Alpha 92 on) is active.

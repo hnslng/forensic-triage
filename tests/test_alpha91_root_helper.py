@@ -1,0 +1,605 @@
+"""Alpha 91 AP5: the root helper refuses everything except its fixed commands.
+
+The updater runs these tests as root on real devices: they use a private system tree only and never
+touch a real disk, lock, unit or socket path.
+"""
+from __future__ import annotations
+
+import array
+import json
+import os
+import random
+import re
+import socket
+import stat
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from forensic_triage import actions, privileged
+from forensic_triage import root_helper as rh
+
+ROOT = Path(__file__).resolve().parents[1]
+UNITS = ROOT / "deploy/migrations/files"
+STICK = {"device": "sdb", "diskseq": 7, "size": 1024 * 512}
+SEQPACKET = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="SOCK_SEQPACKET und SO_PEERCRED nur unter Linux")
+
+
+class FakeHost(rh.Host):
+    def __init__(self, root: Path) -> None:
+        super().__init__(str(root))
+        self.commands: list[tuple[str, ...]] = []
+        self.nodes: dict[str, str] = {}
+        self.uid: int | None = os.getuid()
+        self.on_run = lambda command: None
+
+    def device_number(self, path):
+        return self.nodes.get(path, "")
+
+    def web_uid(self):
+        return self.uid
+
+    def run(self, *command, timeout):
+        assert timeout > 0
+        self.commands.append(command)
+        self.on_run(command)
+        return ""
+
+    # -- building the tree
+    def put(self, absolute: str, text: str) -> None:
+        path = Path(self.path(absolute))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n")
+
+    def add(self, name: str, number: str, bus: str, *, sequence: int, sectors: int = 1024, serial: str = "",
+            partitions: dict[str, str] | None = None, slaves: tuple[str, ...] = ()) -> None:
+        node = f"/sys/devices/{bus}/block/{name}"
+        for leaf, value in (("dev", number), ("diskseq", str(sequence)), ("size", str(sectors))):
+            self.put(f"{node}/{leaf}", value)
+        if "/usb" in bus:
+            device = "/sys/devices/" + bus.split(":")[0].rpartition("/")[0]  # .../1-1 above .../1-1:1.0
+            self.put(f"{device}/idVendor", "1234")
+            if serial:
+                self.put(f"{device}/serial", serial)
+        os.makedirs(self.path(f"{node}/slaves"), exist_ok=True)
+        for below in slaves:
+            os.makedirs(self.path(f"{node}/slaves/{below}"), exist_ok=True)
+        self.nodes[f"/dev/{name}"] = number
+        self._links(node, name, number, whole=True)
+        for part, part_number in (partitions or {}).items():
+            self.put(f"{node}/{part}/partition", "1")
+            self.put(f"{node}/{part}/dev", part_number)
+            self.nodes[f"/dev/{part}"] = part_number
+            self._links(f"{node}/{part}", part, part_number, whole=False)
+
+    def _links(self, node: str, name: str, number: str, *, whole: bool) -> None:
+        for link in [f"/sys/dev/block/{number}", f"/sys/class/block/{name}"] + ([f"/sys/block/{name}"] if whole else []):
+            path = Path(self.path(link))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.unlink(missing_ok=True)
+            path.symlink_to(self.path(node))
+
+    def mounts(self, *lines: str) -> None:
+        base = ["25 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw", "26 25 0:5 / /proc rw - proc proc rw"]
+        self.put("/proc/1/mountinfo", "\n".join([*base, *lines]))
+
+
+@pytest.fixture
+def host(tmp_path):
+    host = FakeHost(tmp_path / "system")
+    host.add("sda", "8:0", "pci0/ata1/host0/target0", sequence=1, partitions={"sda1": "8:1"})
+    host.add("sdb", "8:16", "pci0/usb1/1-1/1-1:1.0/host2/target2", sequence=7, serial="S1", partitions={"sdb1": "8:17"})
+    host.add("sr0", "11:0", "pci0/ata2/host1/target1", sequence=3, sectors=0)
+    host.mounts()
+    host.put("/proc/swaps", "Filename Type Size Used Priority")
+    os.makedirs(host.path("/run/forensic-triage-locks"), mode=0o700)
+    return host
+
+
+@pytest.fixture
+def clock():
+    return [1000.0]
+
+
+@pytest.fixture
+def helper(host, clock):
+    return rh.Helper(host, environment={}, clock=lambda: clock[0], log=lambda _line: None)
+
+
+def message(command: str, **fields) -> dict:
+    return {"v": 1, "cmd": command, **fields}
+
+
+def ask(helper: rh.Helper, request) -> str:
+    """Error code, or "ok"."""
+    raw = request if isinstance(request, bytes) else json.dumps(request).encode()
+    reply = json.loads(helper.answer(raw)[0])
+    assert reply["v"] == 1 and (reply["ok"] is True or (reply["ok"] is False and reply["error"] in rh.ERRORS))
+    return "ok" if reply["ok"] else reply["error"]
+
+
+VALID = [message("start_scan", **STICK, scan_id="2026-12-30T120000Z_SICHT-001", resume=False),
+         message("job_status", job_id="0" * 32), message("cancel_scan", job_id="a" * 32),
+         message("eject", **STICK), message("reactivate", **STICK),
+         message("power", action="reboot"), message("update", action="check")]
+
+
+# ------------------------------------------------------------------ protocol
+
+def test_command_list_is_the_documented_one():
+    assert set(rh.COMMANDS) == {"start_scan", "job_status", "cancel_scan", "eject", "reactivate", "power", "update"}
+    assert {request["cmd"] for request in VALID} == set(rh.COMMANDS)
+    for request in VALID:
+        assert rh.parse_request(json.dumps(request).encode()) == request
+    for action in privileged.POWER_ACTIONS:
+        rh.parse_request(json.dumps(message("power", action=action)).encode())
+    for action in privileged.UPDATE_ACTIONS:
+        rh.parse_request(json.dumps(message("update", action=action)).encode())
+
+
+@pytest.mark.parametrize("raw", [
+    b"", b" ", b"{}", b"[]", b"null", b"1", b'"eject"', b"{", b"\xff\xfe", b"\x00", "{}".encode("utf-16"),
+    b'{"v":1,"cmd":"run"}', b'{"v":1,"cmd":"mount"}', b'{"v":1,"cmd":["eject"]}', b'{"v":1,"cmd":{}}', b'{"v":1}',
+    b'{"cmd":"job_status","job_id":"' + b"0" * 32 + b'"}',                                  # no version
+    b'{"v":true,"cmd":"power","action":"reboot"}', b'{"v":2,"cmd":"power","action":"reboot"}',
+    b'{"v":1.0,"cmd":"power","action":"reboot"}',
+    b'{"v":1,"cmd":"update","cmd":"power","action":"reboot"}',                               # duplicate field
+    b'{"v":1,"cmd":"power","action":"reboot"} {"v":1}', b'{"v":1,"cmd":"power","action":"reboot"}\x00',
+    b'{"v":1,"cmd":"power","action":"halt"}', b'{"v":1,"cmd":"power","action":"reboot\\n"}',
+    b'{"v":1,"cmd":"power","action":"reboot","options":"--force"}', b'{"v":1,"cmd":"power"}',
+    b'{"v":1,"cmd":"update","action":"offline; id"}', b'{"v":1,"cmd":"update","action":null}',
+    b"[" * 16000, b'{"a":' * 3000, b"9" * 16000, b'{"v":NaN}', b'{"v":Infinity}', b'{"v":1e0}',
+    b'{"v":1,"cmd":"job_status","job_id":"' + b"A" * 32 + b'"}', b'{"v":1,"cmd":"job_status","job_id":"../x"}',
+    json.dumps({**VALID[5], "pad": "a" * rh.MAX_REQUEST}).encode(),
+    json.dumps(VALID[5]).encode() + b" " * rh.MAX_REQUEST,                                   # valid, but too long
+])
+def test_malformed_requests_are_refused_without_any_effect(helper, host, raw):
+    assert ask(helper, raw) == "E_SCHEMA"
+    assert host.commands == []
+
+
+@pytest.mark.parametrize("change", [
+    {"device": "/dev/sdb"}, {"device": "../sdb"}, {"device": "sdb1"}, {"device": "nvme0n1"}, {"device": "sdb\n"},
+    {"device": "sdb\u0000"}, {"device": "ｓｄｂ"}, {"device": "sr٣"}, {"device": "--help"}, {"device": ""}, {"device": None},
+    {"device": ["sdb"]}, {"device": "sdaaa"}, {"diskseq": "7"}, {"diskseq": 7.0}, {"diskseq": True}, {"diskseq": 0},
+    {"diskseq": -7}, {"diskseq": 2**63}, {"size": None}, {"size": -1}, {"size": 10**400}, {"options": "rw"},
+    {"mountpoint": "/mnt"}, {"path": "/etc/shadow"}, {"env": {"PATH": "/tmp"}},
+])
+def test_medium_fields_have_one_shape(helper, host, change):
+    assert ask(helper, message("eject", **{**STICK, **change})) == "E_SCHEMA"
+    assert host.commands == []
+
+
+@pytest.mark.parametrize("scan_id", ["../x", "a/b", ".x", "-x", "a" * 101, "a b", "a\n", ""])
+def test_scan_id_is_never_a_path(helper, scan_id):
+    assert ask(helper, message("start_scan", **STICK, scan_id=scan_id, resume=False)) == "E_SCHEMA"
+    assert ask(helper, message("start_scan", **STICK, scan_id="ok", resume=1)) == "E_SCHEMA"
+
+
+# ------------------------------------------------------------------ media
+
+def test_eject_runs_exactly_two_fixed_programs(helper, host):
+    assert ask(helper, message("eject", **STICK)) == "ok"
+    assert host.commands == [("/usr/bin/sync",), ("/usr/bin/eject", "--no-unmount", "/dev/sdb")]
+
+
+def refused_medium(helper, host, code, **change):
+    for request in (message("eject", **{**STICK, **change}), message("reactivate", **{**STICK, **change}),
+                    message("start_scan", **{**STICK, **change}, scan_id="x", resume=False)):
+        assert ask(helper, request) == code, request
+    assert host.commands == []
+
+
+def test_system_disk_is_refused_even_with_the_right_identity(helper, host):
+    refused_medium(helper, host, "E_SYSTEM_DISK", device="sda", diskseq=1)
+
+
+def test_usb_system_disk_is_refused(helper, host):
+    host.put("/proc/1/mountinfo", "25 1 8:17 / / rw - ext4 /dev/sdb1 rw")  # Raspberry Pi booted from USB
+    refused_medium(helper, host, "E_SYSTEM_DISK")
+
+
+@pytest.mark.parametrize("line", [
+    "30 25 8:17 / /var/lib/data rw - ext4 /dev/sdb1 rw",
+    "30 25 0:44 /@ /srv rw - btrfs /dev/sdb1 rw",        # anonymous device number, only the source tells
+])
+def test_any_system_mount_protects_the_disk(helper, host, line):
+    host.mounts(line)
+    refused_medium(helper, host, "E_SYSTEM_DISK")
+
+
+def test_disk_below_lvm_or_crypt_of_the_system_is_refused(helper, host):
+    host.add("dm-0", "253:0", "virtual", sequence=9, slaves=("sdb1",))
+    host.add("dm-1", "253:1", "virtual", sequence=10, slaves=("dm-0",))
+    host.mounts("30 25 253:1 / /home rw - ext4 /dev/mapper/vg-home rw")
+    refused_medium(helper, host, "E_SYSTEM_DISK")
+
+
+def test_swap_protects_the_disk(helper, host):
+    host.put("/proc/swaps", "Filename Type Size Used Priority\n/dev/sdb1 partition 1 0 -2")
+    refused_medium(helper, host, "E_SYSTEM_DISK")
+
+
+@pytest.mark.parametrize("line", ["30 25 8:17 / /media/user/STICK rw - vfat /dev/sdb1 rw",
+                                  "30 25 0:50 / /run/media/user/N rw - fuseblk /dev/sdb1 rw"])
+def test_mounted_medium_is_busy(helper, host, line):
+    host.mounts(line)
+    refused_medium(helper, host, "E_BUSY")
+
+
+def test_medium_with_holders_is_busy(helper, host):
+    os.makedirs(host.path("/sys/devices/pci0/usb1/1-1/1-1:1.0/host2/target2/block/sdb/sdb1/holders/dm-3"))
+    refused_medium(helper, host, "E_BUSY")
+
+
+def test_internal_disk_is_not_removable(helper, host):
+    host.add("sdc", "8:32", "pci0/ata3/host3/target3", sequence=4)
+    refused_medium(helper, host, "E_NOT_REMOVABLE", device="sdc", diskseq=4)
+
+
+@pytest.mark.parametrize("change", [{"diskseq": 6}, {"diskseq": 8}, {"size": 0}, {"size": 1024 * 512 + 512}, {"device": "sdz"}])
+def test_other_medium_at_the_same_name_is_refused(helper, host, change):
+    refused_medium(helper, host, "E_IDENTITY_CHANGED", **change)
+
+
+def test_wrong_device_node_is_refused(helper, host):
+    host.nodes["/dev/sdb"] = "8:0"
+    refused_medium(helper, host, "E_IDENTITY_CHANGED")
+
+
+@pytest.mark.parametrize("path", ["/proc/1/mountinfo", "/proc/swaps"])
+def test_unreadable_system_state_refuses(helper, host, path):
+    os.unlink(host.path(path))
+    refused_medium(helper, host, "E_INTERNAL")
+
+
+def test_unknown_system_disk_refuses(helper, host):
+    host.put("/proc/1/mountinfo", "25 1 0:30 / / rw - overlay overlay rw")
+    refused_medium(helper, host, "E_INTERNAL")
+
+
+def test_swap_of_the_medium_during_sync_stops_before_ejecting(helper, host):
+    def swap(command):
+        if command[0].endswith("sync"):
+            host.put("/sys/devices/pci0/usb1/1-1/1-1:1.0/host2/target2/block/sdb/diskseq", "8")
+    host.on_run = swap
+    assert ask(helper, message("eject", **STICK)) == "E_IDENTITY_CHANGED"
+    assert host.commands == [("/usr/bin/sync",)]
+
+
+def test_other_connection_after_the_action_is_reported(helper, host):
+    def swap(command):
+        if command[0].endswith("eject"):
+            host.put("/sys/devices/pci0/usb1/1-1/serial", "OTHER")
+    host.on_run = swap
+    assert ask(helper, message("eject", **STICK)) == "E_IDENTITY_CHANGED"
+
+
+def test_reactivate_only_touches_an_ejected_stick(helper, host):
+    assert ask(helper, message("reactivate", **STICK)) == "E_BUSY" and host.commands == []
+    host.put("/sys/devices/pci0/usb1/1-1/1-1:1.0/host2/target2/block/sdb/size", "0")
+    assert ask(helper, message("reactivate", **{**STICK, "size": 0})) == "ok"
+    assert host.commands[0] == ("/usr/bin/eject", "-t", "/dev/sdb")
+
+
+def test_internal_optical_drive_may_be_ejected(helper, host):
+    assert ask(helper, message("eject", device="sr0", diskseq=3, size=0)) == "ok"
+
+
+# ------------------------------------------------------------------ locks, power, update
+
+def test_lock_names_and_directory_are_those_of_the_web_service(helper):
+    assert rh.device_lock_name("/dev/sdb") == actions.device_lock_name("/dev/sdb")
+    assert rh.ACTIVITY_LOCK == actions.ACTIVITY_LOCK
+    assert f'"{rh.UPDATER_LOCK}"' in (ROOT / "src/forensic_triage/web.py").read_text()
+    assert helper.lock_directory == str(actions.lock_directory(Path(rh.DEFAULT_GUARD)))
+    unit = (UNITS / "triagebox-helper.service").read_text()
+    assert f"RuntimeDirectory={os.path.basename(helper.lock_directory)}\n" in unit
+    other = rh.Helper(rh.Host(), environment={"FORENSIC_TRIAGE_UPDATE_GUARD_FILE": "/run/x/guard"})
+    assert (other.guard, other.lock_directory) == ("/run/x/guard", "/run/x/forensic-triage-locks")
+
+
+def test_running_sighting_locks_out_every_conflicting_action(helper, host):
+    with actions.HeldLocks(Path(host.path("/run/forensic-triage-locks"))) as sighting:
+        assert sighting.acquire(actions.ACTIVITY_LOCK, shared=True)
+        assert sighting.acquire(actions.device_lock_name("/dev/sdb"), shared=False)
+        for request in (VALID[0], VALID[3], VALID[4], message("power", action="reboot"),
+                        message("power", action="poweroff"), message("update", action="install"),
+                        message("update", action="offline")):
+            assert ask(helper, request) == "E_LOCKED", request
+        assert host.commands == []
+    assert ask(helper, message("eject", **STICK)) == "ok"
+
+
+@pytest.mark.parametrize("path", ["/run/forensic-triage-locks/power-requested", rh.DEFAULT_GUARD])
+def test_pending_system_action_locks_power_update_and_sighting(helper, host, path):
+    host.put(path, "x")
+    for request in (VALID[0], VALID[5], VALID[6]):
+        assert ask(helper, request) == "E_LOCKED"
+    assert host.commands == []
+
+
+def test_running_updater_locks_power_and_update(helper, host):
+    fcntl = pytest.importorskip("fcntl")
+    host.put(rh.UPDATER_LOCK, "")
+    with open(host.path(rh.UPDATER_LOCK)) as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        assert ask(helper, VALID[5]) == ask(helper, VALID[6]) == "E_LOCKED"
+    assert ask(helper, VALID[6]) == "ok"
+
+
+def test_granted_reboot_blocks_everything_until_it_happens_or_expires(helper, host, clock):
+    assert ask(helper, message("power", action="poweroff")) == "ok"
+    assert host.commands == [("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=triagebox-power-action",
+                              "--on-active=3s", "/usr/bin/systemctl", "--no-wall", "poweroff")]
+    for request in (VALID[0], VALID[3], VALID[4], VALID[5], VALID[6]):
+        assert ask(helper, request) == "E_LOCKED"
+    with actions.HeldLocks(Path(host.path("/run/forensic-triage-locks"))) as sighting:
+        assert not sighting.acquire(actions.ACTIVITY_LOCK, shared=True)
+    clock[0] += rh.POWER_HOLD_SECONDS
+    helper.tick()
+    assert ask(helper, message("eject", **STICK)) == "ok"
+
+
+def test_failed_power_action_releases_the_lock(helper, host):
+    def fail(_command):
+        raise rh.Refused("E_INTERNAL", "x")
+    host.on_run = fail
+    assert ask(helper, VALID[5]) == "E_INTERNAL"
+    host.on_run = lambda _command: None
+    assert ask(helper, message("eject", **STICK)) == "ok"
+
+
+def test_update_starts_only_the_existing_unit_and_not_twice(helper, host, clock):
+    assert ask(helper, message("update", action="offline")) == "ok"
+    assert host.commands == [("/usr/bin/systemctl", "start", "--no-block", "forensic-triage-update@offline.service")]
+    assert ask(helper, message("update", action="offline")) == "E_BUSY"
+    clock[0] += rh.REPEAT_SECONDS
+    assert ask(helper, message("update", action="offline")) == "ok"
+
+
+def test_foreign_or_open_lock_directory_is_not_used(helper, host, tmp_path):
+    folder = Path(host.path("/run/forensic-triage-locks"))
+    folder.chmod(0o777)
+    assert ask(helper, message("eject", **STICK)) == "E_INTERNAL"
+    folder.rmdir()
+    assert ask(helper, message("eject", **STICK)) == "E_INTERNAL"
+    (tmp_path / "elsewhere").mkdir(mode=0o700)
+    folder.symlink_to(tmp_path / "elsewhere")
+    assert ask(helper, message("eject", **STICK)) == "E_INTERNAL"
+    assert host.commands == [] and list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_link_in_place_of_a_lock_is_not_followed(helper, host, tmp_path):
+    target = tmp_path / "victim"
+    Path(host.path("/run/forensic-triage-locks/activity.lock")).symlink_to(target)
+    assert ask(helper, message("eject", **STICK)) == "E_INTERNAL"
+    assert not target.exists() and host.commands == []
+
+
+# ------------------------------------------------------------------ jobs, audit, errors
+
+def test_sighting_commands_are_prepared_but_not_active(helper, host):
+    assert ask(helper, VALID[0]) == "E_NOT_ACTIVE"
+    assert ask(helper, VALID[1]) == ask(helper, VALID[2]) == "E_UNKNOWN_JOB"
+    assert host.commands == []
+
+
+def test_audit_names_checked_values_and_never_raw_input(helper):
+    _reply, record = helper.answer(json.dumps(message("eject", **STICK)).encode())
+    assert record == {"cmd": "eject", **STICK, "result": "ok"}
+    for raw in (b'{"v":1,"cmd":"FAKE\\naudit {}"}', b"FAKE", json.dumps(message("power", action="FAKE")).encode()):
+        assert "FAKE" not in json.dumps(helper.answer(raw)[1])
+
+
+def test_unexpected_errors_are_not_explained_to_the_caller(helper, host):
+    def crash(_command):
+        raise RuntimeError("secret path /etc/x")
+    host.on_run = crash
+    reply, record = helper.answer(json.dumps(message("eject", **STICK)).encode())
+    assert json.loads(reply) == {"v": 1, "ok": False, "error": "E_INTERNAL"} and "secret" in record["detail"]
+    host.on_run = lambda _command: None
+    assert ask(helper, message("eject", **STICK)) == "ok"  # locks were released
+
+
+def test_program_failures_and_timeouts_are_refusals():
+    real = rh.Host()
+    assert real.run(sys.executable, "-c", "print(1)", timeout=20) == "1"
+    for command, seconds in (((sys.executable, "-c", "raise SystemExit(3)"), 20), (("/nonexistent/tool",), 5),
+                             ((sys.executable, "-c", "import time; time.sleep(60)"), 0.3)):
+        with pytest.raises(rh.Refused) as caught:
+            real.run(*command, timeout=seconds)
+        assert caught.value.code == "E_INTERNAL"
+
+
+# ------------------------------------------------------------------ fuzzing
+
+ALLOWED_COMMANDS = re.compile(
+    r"/usr/bin/sync|/usr/bin/eject (--no-unmount|-t) /dev/(sdb|sr0)|/usr/bin/udevadm settle --timeout=2|"
+    r"/usr/bin/systemd-run --quiet --collect --unit=triagebox-power-action --on-active=3s "
+    r"/usr/bin/systemctl --no-wall (reboot|poweroff)|"
+    r"/usr/bin/systemctl start --no-block forensic-triage-update@(check|install|offline)\.service")
+VALUES = [None, True, False, 0, 1, -1, 3, 7, 1024 * 512, 2**63, 1.5, "", "sdb", "sda", "sr0", "sdb1", "../sda", "/dev/sda",
+          "reboot", "check", "install", "eject", "a" * 32, "0" * 32, "\x00", "\ud800", "$(id)", "-x", [], {}, ["sdb"],
+          {"device": "sdb"}, "x" * 20000]
+
+
+def fuzz_case(rng: random.Random) -> bytes:
+    request = dict(rng.choice(VALID))
+    kind = rng.randrange(5)
+    if kind == 0:                                     # random bytes
+        return rng.randbytes(rng.choice([1, 8, 200, rh.MAX_REQUEST, rh.MAX_REQUEST + 1]))
+    if kind in (1, 2):                                # wrong values, missing, additional or swapped fields
+        for _ in range(rng.randint(1, 3)):
+            name = rng.choice([*request, "device", "options", "action", "cmd", "v", ""])
+            if rng.random() < 0.3:
+                request.pop(name, None)
+            else:
+                request[name] = rng.choice(VALUES)
+        return json.dumps(request).encode()
+    if kind == 3:                                     # damaged bytes of a valid request
+        raw = bytearray(json.dumps(request).encode())
+        for _ in range(rng.randint(1, 4)):
+            position = rng.randrange(len(raw))
+            action = rng.randrange(3)
+            if action == 0:
+                raw[position] = rng.randrange(256)
+            elif action == 1 and len(raw) > 1:
+                del raw[position]
+            else:
+                raw[position:position] = rng.choice([b'"', b"{", b"}", b",", b"\\", b"\x00", b"\\u0000", b"1e9", b"\xf0"])
+        return bytes(raw)
+    return json.dumps(request).encode()               # valid: state and locks change between the cases
+
+
+def test_fuzzing_never_crashes_and_never_leaves_the_fixed_command_lines(helper, host, clock):
+    rng = random.Random(int(os.environ.get("TBX_FUZZ_SEED", "91")))
+    results: dict[str, int] = {}
+    for _ in range(int(os.environ.get("TBX_FUZZ_CASES", "6000"))):
+        raw = fuzz_case(rng)
+        before = len(host.commands)
+        result = ask(helper, raw)
+        results[result] = results.get(result, 0) + 1
+        ran = [" ".join(command) for command in host.commands[before:]]
+        assert all(ALLOWED_COMMANDS.fullmatch(line) for line in ran), (raw[:200], ran)
+        if ran:  # nothing runs without a request that the strict parser accepts as a whole
+            assert rh.parse_request(raw)["cmd"] in {"eject", "reactivate", "power", "update"} and result == "ok"
+        clock[0] += rng.choice([0, 1, 30])
+        helper.tick()
+        assert len(helper.last) <= 3
+    assert {"ok", "E_SCHEMA", "E_IDENTITY_CHANGED", "E_LOCKED", "E_NOT_ACTIVE", "E_UNKNOWN_JOB"} <= set(results), results
+
+
+# ------------------------------------------------------------------ socket (Linux)
+
+def exchange(helper: rh.Helper, raw: bytes | None, descriptors: tuple[int, ...] = ()) -> bytes:
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with ours, theirs:
+        ours.settimeout(20)
+        if raw is not None:
+            ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", descriptors))] if descriptors else []
+            ours.sendmsg([raw], ancillary)
+        else:
+            ours.shutdown(socket.SHUT_WR)
+        helper.serve(theirs)
+        theirs.close()
+        return ours.recv(4096)
+
+
+@SEQPACKET
+def test_socket_answers_the_web_service_only(helper, host):
+    lines = []
+    helper.log = lines.append
+    raw = json.dumps(message("eject", **STICK)).encode()
+    assert json.loads(exchange(helper, raw))["ok"] is True
+    assert json.loads(lines[0].removeprefix("audit "))["peer_uid"] == os.getuid()
+    host.commands.clear()
+    for uid in (None, os.getuid() + 1):  # user missing (Alpha 91), or somebody else asks - even root
+        host.uid = uid
+        assert json.loads(exchange(helper, raw)) == {"v": 1, "ok": False, "error": "E_PEER"}
+    assert host.commands == [] and "eject" not in lines[-1]
+
+
+@SEQPACKET
+def test_socket_refuses_oversize_descriptors_and_silence(helper, host, monkeypatch):
+    raw = json.dumps(message("eject", **STICK)).encode()
+    assert json.loads(exchange(helper, raw + b" " * rh.MAX_REQUEST))["error"] == "E_SCHEMA"
+    before = len(os.listdir("/proc/self/fd"))
+    assert json.loads(exchange(helper, raw, (0, 1)))["error"] == "E_SCHEMA"
+    assert len(os.listdir("/proc/self/fd")) == before  # descriptors never arrive
+    assert json.loads(exchange(helper, None))["error"] == "E_SCHEMA"
+    monkeypatch.setattr(rh, "RECEIVE_SECONDS", 0.2)
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with ours, theirs:
+        helper.serve(theirs)  # caller connects and stays silent
+        theirs.close()
+        assert ours.recv(10) == b""
+    assert host.commands == []
+
+
+@SEQPACKET
+def test_service_survives_clients_that_disappear(helper, host, tmp_path):
+    path = str(tmp_path / "s")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    listener.bind(path)
+    listener.listen(8)
+    threading.Thread(target=helper.run, args=(listener,), daemon=True).start()
+    raw = json.dumps(message("job_status", job_id="0" * 32)).encode()
+    for _ in range(20):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+            client.connect(path)
+            client.send(raw)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(20)
+        client.connect(path)
+        client.send(raw)
+        assert json.loads(client.recv(4096))["error"] == "E_UNKNOWN_JOB"
+
+
+# ------------------------------------------------------------------ start and installation
+
+def test_web_user_is_resolved_and_never_root(monkeypatch):
+    entries = {}
+
+    class Entry:
+        def __init__(self, uid):
+            self.pw_uid = uid
+    monkeypatch.setattr(rh.pwd, "getpwnam", lambda name: entries[name])
+    assert rh.Host().web_uid() is None
+    entries[rh.PEER_USER] = Entry(0)
+    assert rh.Host().web_uid() is None
+    entries[rh.PEER_USER] = Entry(990)
+    assert rh.Host().web_uid() == 990
+
+
+def test_code_that_others_can_change_is_not_started(tmp_path):
+    code = tmp_path / "release" / "root_helper.py"
+    code.parent.mkdir()
+    code.write_text("")
+    code.chmod(0o644)
+    code.parent.chmod(0o755)
+    assert rh.unprotected_component(str(code), None) not in {str(code.resolve()), str(code.parent.resolve())}
+    code.parent.chmod(0o777)
+    assert rh.unprotected_component(str(code), None) == str(code.parent.resolve())
+    code.parent.chmod(0o755)
+    assert rh.unprotected_component(str(code), os.getuid()) == str(code.resolve())
+
+
+def test_helper_starts_only_as_root_from_its_socket():
+    script = ROOT / "src/forensic_triage/root_helper.py"
+    source = script.read_text()
+    assert "from ." not in source and "forensic_triage import" not in source and "shell=True" not in source
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("LISTEN_")}
+    done = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True, env=environment, timeout=30)
+    assert done.returncode == 1 and done.stdout == ""
+    assert ("nur als root" in done.stderr) if os.geteuid() else ("nur über" in done.stderr or "geschützt" in done.stderr)
+
+
+def test_service_does_not_use_the_helper_yet():
+    for path in (ROOT / "src/forensic_triage").glob("*.py"):
+        if path.name != "root_helper.py":
+            text = path.read_text(encoding="utf-8")
+            assert "import root_helper" not in text and "triagebox-helper.sock" not in text, path.name
+
+
+def test_units_are_restrictive_and_not_enabled():
+    service, sock = ((UNITS / f"triagebox-helper.{kind}").read_text() for kind in ("service", "socket"))
+    for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+                 "DevicePolicy=closed", "RestrictNamespaces=yes", "SystemCallFilter=@system-service",
+                 "CapabilityBoundingSet=CAP_SYS_RAWIO", "DeviceAllow=block-sd r", "DeviceAllow=block-sr r"):
+        assert f"\n{line}\n" in service
+    assert "ExecStart=/usr/bin/python3 -I @RUNTIME_ROOT@/src/forensic_triage/root_helper.py\n" in service
+    assert "[Install]" not in service and "SocketMode=0600" in sock and "ListenSequentialPacket=/run/" in sock
+    migration = json.loads((ROOT / "deploy/migrations/0001-root-helper.json").read_text())
+    assert {step["op"] for step in migration["steps"]} == {"install_unit", "daemon_reload"}
+    assert "health_units" not in json.loads((ROOT / "deploy/release-policy.json").read_text())
+    for script in ("install_debian.sh", "update_triagebox.sh"):
+        assert "enable --now triagebox-helper" not in (ROOT / "scripts" / script).read_text()
+
+
+def test_all_source_files_of_the_helper_are_regular():
+    for path in UNITS.iterdir():
+        assert stat.S_ISREG(path.lstat().st_mode)

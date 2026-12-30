@@ -182,6 +182,6 @@ def test_shipped_policy_of_this_release_is_valid():
     runner = Runner(root, root / "unused.json", __version__, __version__, None)
     for migration_id in shipped["migrations"]:  # every listed migration exists and is valid
         runner.load(migration_id)
-    if __version__ == "0.2.0a90":
-        # The bridge release is installed by the old updaters (generation 1) and needs no migration itself.
-        assert shipped["minimum_updater_generation"] == 1 and shipped["migrations"] == []
+    # Updaters before generation 2 cannot run migrations; they have to install Alpha 90 first.
+    assert shipped["migrations"] and shipped["minimum_updater_generation"] >= 2
+    assert shipped["minimum_installed_version"] == "0.2.0a90" and shipped["bridge_release"] == "v0.2.0-alpha.90"
