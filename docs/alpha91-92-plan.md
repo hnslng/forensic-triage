@@ -19,7 +19,7 @@ Nicht Teil von Alpha 91: HTTPS, neue Zeitstempel- oder Stichwortsemantik, Vorsch
 | Inventar lesen (fremde UIDs, `0600`) | `evidence_access.py` | Scan-Benutzer mit `CAP_DAC_READ_SEARCH` |
 | Prüfung fremder Mounts (`/proc/1/mountinfo`) | `device.py` | voraussichtlich ohne root (zu klären: `hidepid`) |
 | Auswurf, `udevadm`, Neustart/Aus, Start der Update-Unit | `web.py` | Helfer |
-| `adb`, `idevice*`, `ifuse` | `android.py`, `iphone.py` | eigener Benutzer (zu klären) |
+| `adb`, `idevice*`, `ifuse` | `android.py`, `iphone.py` | eigener Benutzer `triagebox-mobile` (AP7, umgesetzt); `ifuse` wird nicht mehr benutzt |
 | `lsblk`, sysfs | `web.py`, `device.py` | ohne root |
 
 ## 3. Zielarchitektur (nach AP0)
@@ -33,7 +33,7 @@ Browser ── nginx ── triagebox-web (keine Capabilities, keine Geräte)
                         ├── Scan-Job  (DAC_READ_SEARCH, leere Wurzel, abgehängter Mount)
                         ├── TSK-Job   (keine Capability, Gruppe disk/cdrom, ein Gerät read-only)
                         └── Parser    (Alpha 90, unverändert)
-                    triagebox-mobile (ADB auf Unix-Socket, idevice*, ifuse)
+                    triagebox-mobile (ADB auf Unix-Socket, idevice*)
                     usbmuxd          (läuft bereits als Benutzer usbmux)
 ```
 
@@ -52,7 +52,7 @@ Browser ── nginx ── triagebox-web (keine Capabilities, keine Geräte)
 |---|---|
 | S1 TSK ohne root | ja, ohne Capability (systemd 257 x86 und 252 ARM64) |
 | S2 Mount im Helfer | ja, nur mit abgehängtem Mount; `DAC_READ_SEARCH` für den Scan nötig |
-| S3 Mobilgeräte | Rechte geklärt; Protokolle, Pairing und `ifuse` brauchen echte Geräte |
+| S3 Mobilgeräte | Rechte geklärt; Android-Protokoll mit nachgebildetem Telefon geprüft (AP7); iPhone-Kopplung braucht echte Geräte. `ifuse` entfällt |
 | S4 Helfer-Prototyp | drei Capabilities genügen |
 | S6 Eigentümerwechsel | wiederaufnehmbar und umkehrbar (synthetisch) |
 
@@ -103,3 +103,5 @@ Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`
 ## 8. Exakt nächster Schritt
 
 **AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. **AP3** abgeschlossen (Commit `399c880`). **AP4** abgeschlossen (Commit `f95b017`). **AP5** abgeschlossen (Commit `9cdf2e8`). **AP6** abgeschlossen (geprüfter Stand `5b0f1b7`, nur DEV-VM). Alpha 91 ist nicht veröffentlicht; Merge, Signatur, Tag und Release brauchen eine ausdrückliche Freigabe. Nächster Schritt: **AP7** (Mobil-Dienst getrennt, erster Teil von Alpha 92).
+
+**AP7** abgeschlossen (Commit `00df483`, nur DEV-VM, ohne echte Telefone). Als Nächstes **AP8**: Scan-Benutzer, abgehängte Mounts und TSK-Sandbox. Veröffentlichung von Alpha 91 und 92 nur nach Freigabe.
