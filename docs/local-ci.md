@@ -33,7 +33,7 @@ Exit-Codes: `0` bestanden (auch mit ausschließlich bekannten oder als instabil 
 
 ## Ergänzungen Alpha 90
 
-- Workflow-Schritt **„Archive parser sandbox starts from inside the real web service sandbox“** (Stufe `linux`): startet `python -m forensic_triage.parser_sandbox selftest` in einer transienten Unit mit den Härtungsoptionen der Web-Unit und prüft UID, Capabilities, seccomp, Netz und Dateisystemsicht beider Parserarten.
+- Workflow-Schritt **„Archive parser sandbox starts from inside the real web service sandbox“** (Stufe `linux`): startet `python -m forensic_triage.parser_sandbox selftest` in einer transienten Unit mit den Härtungsoptionen des Scan-Vermittlers (bis Alpha 91: der Web-Unit) und prüft UID, Capabilities, seccomp, Netz und Dateisystemsicht beider Parserarten.
 - Root-Tests in `tests/test_alpha90_parser_isolation.py` laufen nur als root auf einem systemd-Host (DEV-VM, Testlauf des Updaters) gegen die echte Sandbox.
 - Harness-Suite `mtest` (nur DEV-VM): unveröffentlichtes Demo-Folgerelease `v0.2.0-alpha.900` mit einer echten, isolierten Systemmigration, signiert mit einem in der VM erzeugten Testschlüssel; Varianten für manipulierte, falsch signierte und fehlerhafte Migrationen.
 - Leere Werte für `TBX_SNAPSHOT_PREVIOUS` und `TBX_SNAPSHOT_LATEST` lassen die Updates von älteren Releases weg (Alpha 91: nur Neuinstallation und Updates ab 91).

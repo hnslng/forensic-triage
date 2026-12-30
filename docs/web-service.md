@@ -29,6 +29,8 @@ Was root braucht, fordert er an: Sichtung, Auswerfen, Neustart und Update beim [
 journalctl -u forensic-triage-web -b
 ```
 
+Vor der ersten Übergabe legt der Schritt `/var/lib/triagebox-web` an. An diesem Verzeichnis erkennt der Updater, dass dem Benutzer Daten gehören, und lässt ihn bei einem Rückfall auf Alpha 91 bestehen. Ohne diese Vorkehrung würde er gelöscht, und seine Nummer könnte später ein fremder Benutzer bekommen, der dann die Fallakten lesen darf. **Verzeichnis und Benutzer deshalb nicht von Hand löschen.**
+
 Während der Updater eine fehlgeschlagene neue Version zurücknimmt, startet diese Version nicht mehr.
 
 ## Installationsort

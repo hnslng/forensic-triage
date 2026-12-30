@@ -34,6 +34,10 @@ USER = "triagebox-web"
 DEFAULT_GUARD = "/run/forensic-triage-update-requested"
 DEFAULT_AUTH = "/etc/forensic-triage/web-auth.json"
 JOURNAL = "/var/lib/forensic-triage/update-transaction/journal.json"
+ACCOUNT_MARK = "/var/lib/triagebox-web"
+MARK_TEXT = """Dem Benutzer triagebox-web gehoeren Falldaten dieses Geraets. Solange das so ist, darf er nicht
+geloescht werden: Seine Nummer koennte sonst ein anderer Benutzer bekommen, der die Falldaten dann lesen kann.
+"""
 ACTIVITY_LOCK = "activity.lock"
 UDEV_RULE = "/run/udev/rules.d/70-triagebox-media.rules"
 UDEV_TEXT = """# TRIAGE//BOX (web_prepare.py): desktop automounters must not touch USB media.
@@ -41,8 +45,8 @@ ACTION!="remove", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{UDISKS_IGNORE}="1",
 """
 # Never handed over, whatever the configuration says, and nothing above or directly at them either.
 SYSTEM = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr",
-          "/var/lib/forensic-triage", "/var/lib/triagebox-jobs", "/var/lib/triagebox-mobile", "/var/lib/dpkg",
-          "/var/lib/systemd", "/var/log")
+          "/var/lib/forensic-triage", "/var/lib/triagebox-jobs", "/var/lib/triagebox-mobile", "/var/lib/triagebox-web",
+          "/var/lib/dpkg", "/var/lib/systemd", "/var/log")
 
 
 class PrepareError(RuntimeError):
@@ -175,6 +179,37 @@ def hand_over(path: str, uid: int, gid: int, going_back: Callable[[], bool]) -> 
         return owner.changed
     finally:
         os.close(folder)
+
+
+def keep_account(uid: int, gid: int, mark: str = ACCOUNT_MARK) -> None:
+    """Before anything is handed over: make sure that a rollback keeps the account.
+
+    The updater (Alpha 91 as well) removes accounts that the failed update has created, except those that own
+    a directory with content directly below /var/lib. Otherwise the files would belong to a free number."""
+    try:
+        os.mkdir(mark, 0o700)
+    except FileExistsError:
+        pass
+    folder = os.open(mark, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        # Content first: with an empty directory the account would be removed.
+        descriptor = os.open("LIESMICH", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+        try:
+            if os.fstat(descriptor).st_size == 0:
+                os.write(descriptor, MARK_TEXT.encode())
+                os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        os.fchown(folder, uid, gid)
+        os.fchmod(folder, 0o700)
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+    parent = os.open(os.path.dirname(mark), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
 
 
 def rolling_back(release: str, journal: str = JOURNAL) -> bool:
@@ -328,6 +363,7 @@ def prepare(environment: Mapping[str, str], release: str) -> None:
     directories = data_directories(environment, release)
     for path in directories:
         refuse_system_path(path, release)
+    keep_account(account.pw_uid, account.pw_gid)
     for path in directories:
         make_missing(path)
         open_way(path, account.pw_gid)

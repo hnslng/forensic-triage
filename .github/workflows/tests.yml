@@ -51,18 +51,18 @@ jobs:
           ! grep -Ei "unknown (key|lvalue)|failed to parse|invalid" /tmp/systemd-verify.txt
       - name: Parser privilege drop works under the real service sandbox
         run: |
-          properties=()
-          while IFS= read -r line; do properties+=(-p "$line"); done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' deploy/forensic-triage-web.service.in \
-            | grep -E '^(User|NoNewPrivileges|Private|Protect|Restrict|LockPersonality|SystemCall|UMask|Capability)')
+          # Since Alpha 92 the scan broker starts the parsers, no longer the web service (which is not root).
+          mapfile -t properties < <(python3 -I -c 'import runpy; [print("-p", p, sep="\n") for p in runpy.run_path("src/forensic_triage/root_helper.py")["BROKER_PROPERTIES"] if not p.startswith("ReadWritePaths=")]')
+          [ "${#properties[@]}" -gt 20 ]
           sudo systemd-run --wait --pipe --quiet "${properties[@]}" /usr/bin/python3 -c \
             'import os; os.setgroups([]); os.setresgid(65534, 65534, 65534); os.setresuid(65534, 65534, 65534); print("privilege drop ok")'
       - name: Archive parser sandbox starts from inside the real web service sandbox
         run: |
-          # Alpha 90: the scan worker (inside the hardened web service) starts every archive parser as a
-          # transient, unprivileged systemd unit. Check that this works under the service's own hardening.
-          properties=()
-          while IFS= read -r line; do properties+=(-p "$line"); done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' deploy/forensic-triage-web.service.in \
-            | grep -E '^(User|NoNewPrivileges|Private|Protect|Restrict|LockPersonality|SystemCall|UMask|Capability)')
+          # Alpha 90: every archive parser runs as a transient, unprivileged systemd unit.
+          # Check that this works under the hardening of the service that starts it.
+          # Since Alpha 92 the scan broker starts the parsers, no longer the web service (which is not root).
+          mapfile -t properties < <(python3 -I -c 'import runpy; [print("-p", p, sep="\n") for p in runpy.run_path("src/forensic_triage/root_helper.py")["BROKER_PROPERTIES"] if not p.startswith("ReadWritePaths=")]')
+          [ "${#properties[@]}" -gt 20 ]
           # Code copy below /run: the service's PrivateTmp hides a checkout under /tmp (local CI).
           sudo rm -rf /run/tbx-sandbox-selftest && sudo cp -r src /run/tbx-sandbox-selftest
           sudo chmod -R a+rX /run/tbx-sandbox-selftest

@@ -109,6 +109,34 @@ def test_missing_directories_are_created_with_passage(tmp_path):
 
 # ------------------------------------------------------------------ update in progress, lock, access check
 
+def test_account_mark_is_filled_before_it_is_handed_over(tmp_path, monkeypatch):
+    mark, seen = tmp_path / "triagebox-web", []
+    monkeypatch.setattr(wp.os, "fchown", lambda _fd, uid, gid: seen.append((uid, gid, os.listdir(mark))))
+    for _ in range(2):  # every start repeats it
+        wp.keep_account(FOREIGN, FOREIGN + 1, str(mark))
+    assert seen == [(FOREIGN, FOREIGN + 1, ["LIESMICH"])] * 2
+    assert (mark / "LIESMICH").read_text() == wp.MARK_TEXT and stat.S_IMODE(mark.stat().st_mode) == 0o700
+
+
+def test_account_is_secured_before_any_data_changes_hands(tmp_path, monkeypatch):
+    order = []
+    monkeypatch.setattr(wp.pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=FOREIGN, pw_gid=FOREIGN))
+    monkeypatch.setattr(wp, "rolling_back", lambda _release: False)
+    monkeypatch.setattr(wp, "refuse_system_path", lambda *_a: None)
+    monkeypatch.setattr(wp, "make_missing", lambda _path: None)
+    monkeypatch.setattr(wp, "open_way", lambda *_a: None)
+    monkeypatch.setattr(wp, "keep_account", lambda uid, gid: order.append(("mark", uid, gid)))
+
+    def give(*_args):
+        order.append("data")
+        raise wp.PrepareError("genug")
+
+    monkeypatch.setattr(wp, "hand_over", give)
+    with pytest.raises(wp.PrepareError, match="genug"):
+        wp.prepare({"FORENSIC_TRIAGE_CASEFILES_ROOT": str(tmp_path / "x/casefiles")}, "/opt/x")
+    assert order == [("mark", FOREIGN, FOREIGN), "data"]
+
+
 def test_rollback_is_recognised(tmp_path):
     journal = tmp_path / "journal.json"
     assert wp.rolling_back("/r/new", str(journal)) is False

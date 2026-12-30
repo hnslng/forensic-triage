@@ -247,6 +247,23 @@ def test_new_directory_with_data_and_its_account_stay(device):
     assert any("enthält Daten" in note for note in run.notes)
 
 
+def test_account_of_the_web_service_survives_a_rollback_but_unused_ones_do_not(device, monkeypatch):
+    """Case files may already belong to it; its number must not become free (Alpha 92 AP9)."""
+    from forensic_triage import web_prepare as wp
+
+    begin(device)
+    monkeypatch.setattr(wp.os, "fchown", lambda *_a: None)
+    mark = device.path(wp.ACCOUNT_MARK)
+    wp.keep_account(1, 1, str(mark))
+    uid, gid = mark.stat().st_uid, mark.stat().st_gid
+    device.path("/etc/passwd").write_text(f"root:x:0:0::/:/x\ntriagebox-web:x:{uid}:{gid}::/:/x\ntriagebox-scan:x:54322:54322::/:/x\n")
+    device.path("/etc/group").write_text(f"root:x:0:\ntriagebox-web:x:{gid}:\ntriagebox-scan:x:54322:\n")
+    assert transaction(device).recover(live=False, status=STATUS) == 0
+    for name in ("passwd", "group"):
+        text = device.path(f"/etc/{name}").read_text()
+        assert "triagebox-web:" in text and "triagebox-scan" not in text
+
+
 def test_new_passphrase_survives_a_rollback(device):
     begin(device)
     device.write("/etc/forensic-triage/web-auth.json", b"new hash", 0o600)

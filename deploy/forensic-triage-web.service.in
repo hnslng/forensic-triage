@@ -45,7 +45,7 @@ PrivateTmp=true
 PrivateMounts=true
 # No disk, no optical drive, no USB device: they can be neither read nor written from here.
 DevicePolicy=closed
-InaccessiblePaths=-/run/usbmuxd -/run/dbus/system_bus_socket -/var/lib/triagebox-mobile
+InaccessiblePaths=-/run/usbmuxd -/run/dbus/system_bus_socket -/var/lib/triagebox-mobile -/var/lib/triagebox-web
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectKernelLogs=true
