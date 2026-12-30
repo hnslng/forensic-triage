@@ -47,7 +47,7 @@ Dieses eine Update hat noch kein Journal. In fast allen Fällen läuft danach Al
 Reparatur am Gerät (Tastatur oder SSH, root, ohne Internet; Port anpassen, falls geändert):
 
 ```bash
-L=/opt/triagebox-current; R=$(readlink -f $L); D=/etc/systemd/system
+L=/opt/triagebox-current; R=$(readlink -f $L); D=/etc/systemd/system; rm -f $L.next
 for u in forensic-triage-web.service forensic-triage-update@.service; do sed "s|@RUNTIME_ROOT@|$L|g" "$R/deploy/$u.in" >"$D/$u"; done
 cp "$R/deploy/forensic-triage-update-check.timer" $D/
 sed "s|@WEB_PORT@|8787|g" "$R/deploy/forensic-triage-nginx.conf.in" >/etc/nginx/sites-available/forensic-triage
