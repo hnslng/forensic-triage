@@ -102,4 +102,4 @@ Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`
 
 ## 8. Exakt nächster Schritt
 
-**AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. **AP3** abgeschlossen (Commit `399c880`). **AP4** abgeschlossen (Commit `f95b017`). **AP5** abgeschlossen (Commit `9cdf2e8`). Nächster Schritt: **AP6** (Abnahme Alpha 91: Update 90 → 91 online und offline, Rückfall, Wiederherstellung).
+**AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. **AP3** abgeschlossen (Commit `399c880`). **AP4** abgeschlossen (Commit `f95b017`). **AP5** abgeschlossen (Commit `9cdf2e8`). **AP6** abgeschlossen (geprüfter Stand `5b0f1b7`, nur DEV-VM). Alpha 91 ist nicht veröffentlicht; Merge, Signatur, Tag und Release brauchen eine ausdrückliche Freigabe. Nächster Schritt: **AP7** (Mobil-Dienst getrennt, erster Teil von Alpha 92).

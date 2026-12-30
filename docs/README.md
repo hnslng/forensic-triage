@@ -40,6 +40,7 @@ Aktueller Ergänzungsstand: 1. November 2026, Anwendung Alpha 86. [Nachträglich
 Diese Unterlagen gehören nicht zum Bedien- oder Installationsablauf auf dem Raspberry Pi, bleiben aber für Reproduzierbarkeit und Werkzeugvalidierung erhalten:
 
 - [Generische Entwicklungsumgebung](development-setup.md)
+- [Prüfnachweis Alpha 91 (nicht veröffentlicht)](validation-2026-12-30-alpha91.md)
 - [Prüfnachweis Alpha 89](validation-2026-11-30-alpha89.md)
 - [Validierung vom 26. August 2026](validation-2026-08-26.md)
 

@@ -14,7 +14,7 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Machbarkeitsprüfung: [alpha91
 | 3 | Getrennte Upload-, Konfigurations- und Migrationsbereiche | **abgeschlossen** |
 | 4 | Rückfallfähiger Updater mit Journal und Boot-Wiederherstellung ([Einzelheiten](update-recovery.md)) | **abgeschlossen**, Grenzen siehe unten |
 | 5 | Root-Helfer vorbereitet, Negativtests und Fuzzing ([Einzelheiten](root-helper.md)) | **abgeschlossen**, Helfer ausgeschaltet |
-| 6 | Abnahme Alpha 91 (Update 90 → 91 praktisch nachgewiesen) | offen |
+| 6 | Abnahme Alpha 91: Neuinstallation und Updates ab 91 ([Prüfnachweis](validation-2026-12-30-alpha91.md)) | **abgeschlossen** in der DEV-VM; Veröffentlichung nicht freigegeben |
 | 7–11 | Alpha 92: Aktivierung der Privilegientrennung | offen |
 
 ## Was AP1 ändert
@@ -122,7 +122,7 @@ Der erste Lauf auf `58c0058` schlug fehl: Reguläre Updates brachen ab, wenn der
 | Linux-Stufe, Läufe 2 und 3 | DEV-VM | Fehlschlag: Sandbox-Selbsttest und zwei Root-Tests wegen der zurückgelassenen Mountpunkte (siehe oben). Alle übrigen Schritte grün: 16 USB-Testmedien ohne Abweichung, Images unverändert, Parser-Sandbox unter dem echten Dienst-Sandboxing `SANDBOX OK`. |
 | Linux-Stufe, Lauf 4 (Commit `bcce66a`) | DEV-VM | **PASS**: alle sechs Schritte grün. Root-Tests 712 bestanden / 1 übersprungen (auch aus einer 0700-Kopie wie beim Updater), Sandbox-Selbsttest unter dem echten Dienst-Sandboxing ok, 16 USB-Testmedien ohne Abweichung und unverändert, Gerätezugriff unter systemd-Härtung ok. Lauf auf `bcce66a`; der anschließende Doku-Commit ändert keinen Code. |
 | Raspberry Pi / ARM64-Hardware | – | **nicht geprüft** (vor einer Einsatzfreigabe erforderlich) |
-| Update 90 → 91 | DEV-VM | erste Läufe in AP5 bestanden; vollständige Abnahme **ausstehend** (AP6) |
+| Update 90 → 91 | DEV-VM | technisch möglich, nicht abgenommen (Entscheidung 30.12.2026) |
 | Telefone (adb, libimobiledevice, ifuse) mit echten Geräten | – | **ausstehend** |
 
 ## Offene Risiken (Auszug)
