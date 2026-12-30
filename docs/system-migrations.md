@@ -1,5 +1,7 @@
 # Systemmigrationen und Updater-Generation 2 (ab Alpha 90)
 
+> **Ab Alpha 91 (Generation 3)** laufen Migrationen und Releasewechsel in einer Transaktion mit Journal. Schritt 6 und 7 des Ablaufs sowie der Abschnitt zur Rollback-Garantie gelten in dieser Form nur für den Updater von Alpha 90; siehe [update-recovery.md](update-recovery.md).
+
 Alpha 90 ist ein **Brückenrelease**. Es wird von jedem bisherigen Updater (Alpha 85–89) wie ein gewöhnliches Release installiert und benötigt selbst **keine** Systemänderung. Ab Alpha 90 kann der Updater künftige, signierte Releases einschließlich deklarativer Systemmigrationen installieren. Eine Neuinstallation ist nicht nötig.
 
 ## Vertrauenskette

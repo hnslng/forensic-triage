@@ -24,11 +24,13 @@ PROCESS_STARTERS = {
     "container_inventory",  # 7-Zip as a plain child only with the explicit test switch
     "scan_process",       # starts the scan worker with the command built by the gateway
     "release_trust", "offline_update", "system_migrations",  # updater, root update unit only
+    "update_transaction",  # updater and boot recovery, never imported by the service
 }
 # Literal system tool names allowed outside the gateway.
 TOOL_LITERALS = {
     "parser_sandbox": {"systemd-run", "systemctl"},
     "system_migrations": {"systemctl", "systemd-run", "unshare", "mount", "blkid", "fls", "mmls", "fsstat"},
+    "update_transaction": {"systemctl"},
     "container_inventory": {"unshare"},
     "scan_attempts": {"umount"},  # word list for classifying error texts, not a command
 }

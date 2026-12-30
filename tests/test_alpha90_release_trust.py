@@ -120,7 +120,7 @@ def test_invalid_policies_are_refused():
 
 def test_installable_requires_generation_and_minimum_version():
     assert rt.installable(policy(), "0.2.0a89") == (True, "")
-    assert rt.installable(policy(minimum_updater_generation=3), "0.2.0a90")[0] is False
+    assert rt.installable(policy(minimum_updater_generation=rt.UPDATER_GENERATION + 1), "0.2.0a90")[0] is False
     assert rt.installable(policy(minimum_installed_version="0.2.0a90"), "0.2.0a86")[0] is False
 
 
@@ -149,7 +149,7 @@ def test_bridge_selection_skips_releases_this_device_cannot_install(tmp_path):
     repo.mkdir()
     _git(repo, "init", "-q")
     _tag(repo, key, "v0.2.0-alpha.91", "0.2.0a91")
-    _tag(repo, key, "v0.2.0-alpha.92", "0.2.0a92", minimum_updater_generation=3)
+    _tag(repo, key, "v0.2.0-alpha.92", "0.2.0a92", minimum_updater_generation=rt.UPDATER_GENERATION + 1)
     tags = ["v0.2.0-alpha.92", "v0.2.0-alpha.91"]
     chosen = rt.select_online_target(repo, tags, "0.2.0a90", signers)
     assert chosen["target"] == "v0.2.0-alpha.91" and chosen["newest"] == "v0.2.0-alpha.92" and chosen["bridge"]
@@ -178,7 +178,7 @@ def test_shipped_policy_of_this_release_is_valid():
 
     root = Path(__file__).resolve().parents[1]
     shipped = rt.load_policy((root / rt.POLICY_PATH).read_bytes())
-    assert shipped["updater_generation"] == rt.UPDATER_GENERATION == 2
+    assert shipped["updater_generation"] == rt.UPDATER_GENERATION == 3
     runner = Runner(root, root / "unused.json", __version__, __version__, None)
     for migration_id in shipped["migrations"]:  # every listed migration exists and is valid
         runner.load(migration_id)

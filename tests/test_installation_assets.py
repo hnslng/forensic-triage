@@ -114,9 +114,9 @@ def test_deliberate_update_uses_release_tags_and_atomic_runtime_link() -> None:
     updater = updater_path.read_text(encoding="utf-8")
     assert updater_path.stat().st_mode & 0o111
     assert "tag --list 'v[0-9]*'" in updater
-    assert "git -C \"$UPDATE_GIT_ROOT\" worktree add --detach" in updater
+    assert "-C \"$UPDATE_GIT_ROOT\" worktree add --detach" in updater
     assert 'mv -Tf "${RUNTIME_LINK}.next" "$RUNTIME_LINK"' in updater
-    assert "VORVERSION WIEDERHERGESTELLT" in updater
+    assert '"${TRANSACTION[@]}" recover --live --lock-held' in updater
     assert "forensic-triage-nginx.conf.in" in updater
     assert "systemctl daemon-reload" in updater
     assert "compare_release_to_installed" in updater

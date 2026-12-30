@@ -215,10 +215,12 @@ fi
 # System migrations of this release (Alpha 90+). A fresh installation runs the operator's
 # local checkout, so no update signature is involved; the history records "installer".
 RELEASE_VERSION="$("$PROJECT_ROOT/.venv/bin/python" -c 'import forensic_triage; print(forensic_triage.__version__)')"
-FORENSIC_TRIAGE_UPDATER_GENERATION=2 "$PROJECT_ROOT/.venv/bin/python" -m forensic_triage.system_migrations apply \
+FORENSIC_TRIAGE_UPDATER_GENERATION=3 "$PROJECT_ROOT/.venv/bin/python" -m forensic_triage.system_migrations apply \
   --installer --release-root "$PROJECT_ROOT" --release-version "$RELEASE_VERSION" --installed-version "$RELEASE_VERSION"
 
 systemctl daemon-reload
+# Recovery of interrupted updates; every boot runs it before the web service.
+python3 -I "$PROJECT_ROOT/src/forensic_triage/update_transaction.py" install-recovery
 systemctl enable --now forensic-triage-web.service
 systemctl enable --now nginx.service
 systemctl enable --now forensic-triage-update-check.timer

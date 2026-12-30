@@ -49,7 +49,7 @@ POLICY_PATH = "deploy/release-policy.json"
 OFFLINE_MARKER = ".triagebox-offline-manifest.json"
 OFFLINE_SIGNATURE = ".triagebox-offline-manifest.sig"
 # Generation of the updater that ships with this code base.
-UPDATER_GENERATION = 2
+UPDATER_GENERATION = 3
 MAX_FILES = 5000
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_POLICY_BYTES = 64 * 1024
@@ -161,6 +161,11 @@ def load_policy(raw: bytes) -> dict[str, Any]:
     if not (isinstance(compatible, list) and len(compatible) == 2 and all(type(v) is int for v in compatible)
             and 1 <= compatible[0] <= compatible[1] and compatible[0] <= policy["system_generation"] <= compatible[1]):
         raise ReleaseTrustError("Release-Richtlinie: ungültige kompatible Systemgenerationen.")
+    units = policy.get("health_units", [])
+    if not isinstance(units, list) or len(units) > 20 or not all(
+            isinstance(item, str) and re.fullmatch(r"triagebox-[a-z][a-z0-9-]{0,40}\.(service|socket)", item)
+            for item in units):
+        raise ReleaseTrustError("Release-Richtlinie: ungültige health_units.")
     return policy
 
 

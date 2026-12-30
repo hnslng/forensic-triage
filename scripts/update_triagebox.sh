@@ -9,8 +9,12 @@
 # Only then may the candidate's declarative system migrations run (see
 # docs/system-migrations.md). Candidates read FORENSIC_TRIAGE_UPDATER_GENERATION to
 # refuse an updater that is too old.
+#
+# Updater generation 3 (Alpha 91): every change to the system happens inside a journalled
+# transaction (src/forensic_triage/update_transaction.py, docs/update-recovery.md). After any
+# interruption the device returns completely to the old release or finishes the new one.
 set -euo pipefail
-export FORENSIC_TRIAGE_UPDATER_GENERATION=2
+export FORENSIC_TRIAGE_UPDATER_GENERATION=3
 
 ACTION="${1:-}"
 CONFIG_FILE="/etc/forensic-triage/triage.env"
@@ -49,11 +53,14 @@ OFFLINE_MAX_BYTES="${FORENSIC_TRIAGE_OFFLINE_UPDATE_MAX_BYTES:-268435456}"
 # redirect them. No status can be written safely in that case; the message goes to the journal.
 "${SAFE_PATHS[@]}" require-private "$(dirname "$STATE_FILE")" "$(dirname "$MIGRATION_STATE")" \
   "$(dirname "$LOCK_FILE")" "$(dirname "$GUARD_FILE")" "$LOCK_DIR"
+TRANSACTION=(python3 -I "$SCRIPT_ROOT/src/forensic_triage/update_transaction.py" --private "$(dirname "$MIGRATION_STATE")")
+TRANSACTION_DIR="$(dirname "$MIGRATION_STATE")/update-transaction"
 target=""
 current_version="unbekannt"
 failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
 finished=false
 guard_owned=false
+lock_owned=false
 
 write_status() {
   local state="$1" message="$2" available="${3:-}" current="${4:-}"
@@ -75,6 +82,11 @@ write_status() {
 on_exit() {
   local result=$?
   trap - EXIT
+  if (( result != 0 )) && [[ "$lock_owned" == "true" && -d "$TRANSACTION_DIR" ]]; then
+    # Restores files, accounts, links and services, checks the old release and writes the status.
+    "${TRANSACTION[@]}" recover --live --lock-held --reason "$failure_message" && finished=true
+    [[ -d "$TRANSACTION_DIR" ]] && finished=true   # failed: the status names the required action
+  fi
   if [[ "$ACTION" == "offline" ]]; then
     "${SAFE_PATHS[@]}" discard "$SPOOL_PACKAGE" || true
     rm -rf -- "$UPDATE_WORK"
@@ -103,6 +115,10 @@ if ! flock -n 9; then
   finished=true
   exit 0
 fi
+if [[ -d "$TRANSACTION_DIR" && "$ACTION" == "check" ]]; then
+  finished=true   # an unfinished update keeps its status; a check must not cover it up
+  exit 1
+fi
 if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
   (umask 077; printf '%s\n' "$$" >"$GUARD_FILE")
   guard_owned=true
@@ -113,7 +129,16 @@ if [[ "$ACTION" == "install" || "$ACTION" == "offline" ]]; then
     failure_message="UPDATE WÄHREND EINER LAUFENDEN SICHTUNG NICHT ZULÄSSIG"
     exit 1
   fi
-  rm -rf -- "$UPDATE_WORK_BASE".*   # left behind by a power loss; nobody else holds the lock
+  lock_owned=true
+  # Left behind by an updater that was killed: finish or undo it before anything else.
+  if ! "${TRANSACTION[@]}" recover --live --lock-held; then
+    finished=true
+    exit 1
+  fi
+  # From Alpha 90 there is no recovery unit yet; it must also cover the long preparation below.
+  failure_message="WIEDERHERSTELLUNGSDIENST KONNTE NICHT EINGERICHTET WERDEN"
+  "${TRANSACTION[@]}" install-recovery
+  failure_message="UPDATE KONNTE NICHT SICHER ABGESCHLOSSEN WERDEN"
 fi
 
 CURRENT_ROOT="$(readlink -f "$RUNTIME_LINK" 2>/dev/null || true)"
@@ -168,16 +193,10 @@ if [[ "$ACTION" == "offline" ]]; then
     exit 1
   fi
   write_status "installing" "OFFLINE-RELEASE WIRD GETRENNT VORBEREITET" "$target" "$current_version"
-  if [[ ! -x "$candidate/.venv/bin/python" ]]; then
-    if [[ -e "$candidate/.venv" ]]; then
-      mv "$candidate/.venv" "$candidate/.venv.unvollstaendig.$(date +%s)"
-    fi
-    if [[ -e "$candidate/.venv.new" ]]; then
-      mv "$candidate/.venv.new" "$candidate/.venv.unvollstaendig.$(date +%s).new"
-    fi
-    cp -a "$CURRENT_ROOT/.venv" "$candidate/.venv.new"
-    mv "$candidate/.venv.new" "$candidate/.venv"
-  fi
+  # Always a fresh copy: after a power loss an earlier one may exist with empty files.
+  rm -rf -- "$candidate/.venv" "$candidate/.venv.new" "$candidate"/.venv.unvollstaendig.*
+  cp -a "$CURRENT_ROOT/.venv" "$candidate/.venv.new"
+  mv "$candidate/.venv.new" "$candidate/.venv"
   failure_message="OFFLINE-RELEASE KONNTE NICHT INSTALLIERT ODER GETESTET WERDEN"
   "$candidate/.venv/bin/python" -m pip install --no-index --no-deps --no-build-isolation -e "$candidate"
 else
@@ -193,7 +212,7 @@ else
   fi
   write_status "checking" "FREIGEGEBENE VERSION WIRD GEPRÜFT" "" "$current_version"
   failure_message="GIT-REPOSITORY NICHT ERREICHBAR ODER NICHT BERECHTIGT"
-  git -C "$UPDATE_GIT_ROOT" fetch --prune --tags "$UPDATE_REMOTE"
+  git -c core.fsync=all -C "$UPDATE_GIT_ROOT" fetch --prune --tags "$UPDATE_REMOTE"
   mapfile -t tags < <(git -C "$UPDATE_GIT_ROOT" tag --list 'v[0-9]*' --sort=-version:refname | head -n 12)
   if (( ${#tags[@]} == 0 )); then
     failure_message="KEINE FREIGEGEBENE VERSION GEFUNDEN"
@@ -261,7 +280,7 @@ else
   if [[ ! -e "$candidate" ]]; then
     write_status "installing" "NEUE VERSION WIRD GETRENNT VORBEREITET" "$target" "$current_version"
     failure_message="GIT-RELEASE KONNTE NICHT VORBEREITET WERDEN"
-    git -C "$UPDATE_GIT_ROOT" worktree add --detach "$candidate" "$target"
+    git -c core.fsync=all -C "$UPDATE_GIT_ROOT" worktree add --detach "$candidate" "$target"
   fi
   # Nothing from the candidate runs before every file matches the signed manifest.
   failure_message="SIGNATUR ODER INHALT DER NEUEN VERSION IST UNGÜLTIG"
@@ -293,32 +312,38 @@ fi
 # The tree is verified again with the CURRENT code right before; tests ran in between.
 failure_message="SIGNATUR ODER INHALT DER NEUEN VERSION IST UNGÜLTIG"
 "${TRUST[@]}" verify "$candidate" "$ALLOWED_SIGNERS" --version "$target" --installed "$current_version" >/dev/null
-applied_file="$(mktemp)"
+web_port="${FORENSIC_TRIAGE_WEB_PORT:-8787}"
+trusted_key_target="${FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS:-/etc/forensic-triage/offline-update-allowed-signers}"
+target_version="$("$candidate/.venv/bin/python" -c 'import forensic_triage; print(forensic_triage.__version__)')"
+write_status "installing" "BISHERIGER ZUSTAND WIRD GESICHERT" "$target" "$current_version"
+failure_message="BISHERIGER ZUSTAND KONNTE NICHT GESICHERT WERDEN – KEINE ÄNDERUNG VORGENOMMEN"
+directories=(--directory "$settings_root" --directory "$(dirname "$SPOOL_PACKAGE")")
+for directory in "${FORENSIC_TRIAGE_CASEFILES_ROOT:-}" "${FORENSIC_TRIAGE_RESULTS_ROOT:-}"; do
+  if [[ -n "$directory" ]]; then directories+=(--directory "$directory"); fi
+done
+"${TRANSACTION[@]}" begin --candidate "$candidate" --runtime-link "$RUNTIME_LINK" \
+  --config "$(dirname "$CONFIG_FILE")" --signers "$trusted_key_target" --migration-state "$MIGRATION_STATE" \
+  --status "$STATE_FILE" --credentials "${FORENSIC_TRIAGE_WEB_AUTH_FILE:-/etc/forensic-triage/web-auth.json}" \
+  "${directories[@]}" --target "$target" --target-version "$target_version" \
+  --previous-version "$current_version" --web-port "$web_port" --health-seconds "$HEALTH_SECONDS"
+# From here on every failure is undone by on_exit, a kill by the unit, a power loss at boot.
+
 write_status "installing" "SYSTEMMIGRATIONEN WERDEN GEPRÜFT" "$target" "$current_version"
+failure_message="SYSTEMMIGRATION FEHLGESCHLAGEN"
 set +e
 "$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" apply \
   --release-root "$candidate" --release-version "$target" --installed-version "$current_version" \
-  --allowed-signers "$ALLOWED_SIGNERS" --applied-out "$applied_file"
+  --allowed-signers "$ALLOWED_SIGNERS"
 migration_result=$?
 set -e
-applied_migrations="$(cat "$applied_file" 2>/dev/null || true)"
-rm -f "$applied_file"
-if (( migration_result == 7 )); then
-  failure_message="SYSTEMMIGRATION FEHLGESCHLAGEN – WIEDERHERSTELLUNG ERFORDERLICH, UPDATES GESPERRT"
-  exit 1
-elif (( migration_result != 0 )); then
-  failure_message="SYSTEMMIGRATION ABGELEHNT – KEINE ÄNDERUNG VORGENOMMEN"
+if (( migration_result != 0 )); then
+  if (( migration_result != 7 )); then failure_message="SYSTEMMIGRATION ABGELEHNT"; fi
   exit 1
 fi
 
 # Apply deployment templates from the tested candidate before switching code.
 failure_message="SYSTEMKONFIGURATION DER NEUEN VERSION KONNTE NICHT INSTALLIERT WERDEN"
-web_port="${FORENSIC_TRIAGE_WEB_PORT:-8787}"
 nginx_site="/etc/nginx/sites-available/forensic-triage"
-nginx_backup="$(mktemp)"
-if [[ -f "$nginx_site" ]]; then
-  cp "$nginx_site" "$nginx_backup"
-fi
 temp_web_service="$(mktemp)"
 temp_update_service="$(mktemp)"
 temp_nginx="$(mktemp)"
@@ -331,61 +356,29 @@ install -o root -g root -m 0644 "$candidate/deploy/forensic-triage-update-check.
 install -o root -g root -m 0644 "$temp_nginx" "$nginx_site"
 install -d -o root -g root -m 0755 /etc/systemd/journald.conf.d
 install -o root -g root -m 0644 "$candidate/deploy/forensic-triage-journald.conf" /etc/systemd/journald.conf.d/forensic-triage.conf
-trusted_key_target="${FORENSIC_TRIAGE_OFFLINE_UPDATE_ALLOWED_SIGNERS:-/etc/forensic-triage/offline-update-allowed-signers}"
 install -d -o root -g root -m 0750 "$(dirname "$trusted_key_target")"
 install -o root -g root -m 0644 "$candidate/deploy/offline-update-allowed-signers" "$trusted_key_target"
 install -d -o root -g systemd-journal -m 2755 /var/log/journal
 rm -f "$temp_web_service" "$temp_update_service" "$temp_nginx"
 if ! nginx -t; then
-  if [[ -s "$nginx_backup" ]]; then
-    install -o root -g root -m 0644 "$nginx_backup" "$nginx_site"
-  fi
-  rm -f "$nginx_backup"
   failure_message="SYSTEMKONFIGURATION DER NEUEN VERSION IST UNGÜLTIG"
   exit 1
 fi
-rm -f "$nginx_backup"
 systemctl daemon-reload
 systemctl restart systemd-journald.service
 journalctl --flush
 
-# Healthy means: unit active AND the application answers on its local port.
-healthy() {
-  local deadline=$((SECONDS + HEALTH_SECONDS))
-  while (( SECONDS < deadline )); do
-    if systemctl is-active --quiet forensic-triage-web.service && \
-       "$candidate/.venv/bin/python" -c 'import sys,urllib.request
-with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/api/auth/status", timeout=3) as r: sys.exit(0 if r.status == 200 else 1)' \
-         "$web_port" 2>/dev/null; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
-
-previous_root="$CURRENT_ROOT"
+failure_message="NEUE VERSION KONNTE NICHT AKTIVIERT WERDEN"
+"${TRANSACTION[@]}" mark-switching
+rm -f -- "${RUNTIME_LINK}.next"
 ln -s "$candidate" "${RUNTIME_LINK}.next"
 mv -Tf "${RUNTIME_LINK}.next" "$RUNTIME_LINK"
 systemctl restart forensic-triage-web.service
 systemctl reload nginx.service
-if ! healthy; then
-  # Never start an older release on a system configuration it does not support.
-  if [[ -n "${applied_migrations// /}" ]] && ! "$candidate/.venv/bin/python" -m forensic_triage.system_migrations \
-      --state "$MIGRATION_STATE" rollback-allowed --previous-root "$previous_root" $applied_migrations; then
-    "$candidate/.venv/bin/python" -m forensic_triage.system_migrations --state "$MIGRATION_STATE" \
-      block "Neue Version $target startet nicht; Rückfall wegen Systemmigration nicht zulässig" || true
-    systemctl stop forensic-triage-web.service || true
-    failure_message="NEUE VERSION STARTET NICHT – RÜCKFALL NICHT ZULÄSSIG, WIEDERHERSTELLUNG ERFORDERLICH"
-    exit 1
-  fi
-  ln -s "$previous_root" "${RUNTIME_LINK}.rollback"
-  mv -Tf "${RUNTIME_LINK}.rollback" "$RUNTIME_LINK"
-  systemctl restart forensic-triage-web.service || true
-  failure_message="NEUE VERSION KONNTE NICHT STARTEN — VORVERSION WIEDERHERGESTELLT"
-  exit 1
-fi
-ln -sfn "$previous_root" "${RUNTIME_LINK}.previous"
-write_status "installed" "UPDATE ERFOLGREICH INSTALLIERT" "$target" \
-  "$("$candidate/.venv/bin/forensic-triage-web" --version | awk '{print $NF}')"
+# Healthy: the service runs from the new release and answers, and every unit named in the signed
+# release policy (health_units, e.g. the root helper from Alpha 92 on) is active.
+failure_message="NEUE VERSION KONNTE NICHT STARTEN"
+"${TRANSACTION[@]}" health --candidate "$candidate" --web-port "$web_port" --health-seconds "$HEALTH_SECONDS"
+failure_message="UPDATE KONNTE NICHT ABGESCHLOSSEN WERDEN"
+"${TRANSACTION[@]}" commit   # the one durable write that decides; also writes the status
 finished=true

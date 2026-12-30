@@ -8,5 +8,8 @@ Type=oneshot
 User=root
 EnvironmentFile=-/etc/forensic-triage/triage.env
 ExecStart=@RUNTIME_ROOT@/scripts/update_triagebox.sh %i
+# After a kill or timeout of the updater: undo or finish its transaction (no effect otherwise).
+ExecStopPost=-/usr/bin/python3 -I /var/lib/forensic-triage/recovery/triagebox-update-recovery.py recover --live --reason "UPDATE ABGEBROCHEN"
 TimeoutStartSec=15min
+TimeoutStopSec=3min
 Nice=10

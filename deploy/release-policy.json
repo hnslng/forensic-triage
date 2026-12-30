@@ -1,6 +1,6 @@
 {
   "format": "triagebox-release-policy-v1",
-  "updater_generation": 2,
+  "updater_generation": 3,
   "minimum_updater_generation": 1,
   "minimum_installed_version": "0.2.0a85",
   "system_generation": 1,
