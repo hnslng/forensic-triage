@@ -205,6 +205,23 @@ def test_prepared_but_unused_runtime_link_is_removed(device, references):
     assert device.lstat(f"{LINK}.next") is None and picture(device) == references[0]
 
 
+def test_cut_off_writes_of_the_migration_runner_are_removed(device, references, monkeypatch):
+    from forensic_triage import system_migrations as sm
+
+    begin(device)  # found in DEV: power loss while the migration history was being written
+    for write in (lambda: sm.save_state(device.path(STATE), {"events": []}),
+                  lambda: sm.SystemOps(device.root).write_file(f"{ut.UNITS}/triagebox-x.service", b"x", 0o644)):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", lambda *_a: (_ for _ in ()).throw(PowerLoss()))
+            patch.setattr(os, "unlink", lambda *_a, **_k: None)
+            with pytest.raises(PowerLoss):
+                write()
+    left = [p for p in device.root.rglob(".*") if ".system-migrations." in p.name or ".triagebox-migration." in p.name]
+    assert len(left) == 2
+    settle(device)
+    assert picture(device) == references[0]
+
+
 def test_updater_saves_every_link_it_creates(device, monkeypatch):
     seen = {}
     monkeypatch.setattr(ut.Transaction, "begin", lambda _self, paths, *_rest: seen.update(paths))

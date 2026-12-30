@@ -52,7 +52,8 @@ ACCOUNT = re.compile(r"triagebox-[a-z][a-z0-9-]{0,21}")
 SAFE_ROOT = re.compile(r"/[A-Za-z0-9._/@+-]+")
 # Migration steps whose effects the saved state covers completely.
 COVERED_OPERATIONS = {"ensure_group", "ensure_user", "ensure_directory", "install_file", "daemon_reload"}
-TEMPORARY = re.compile(r"\..+\.tbx-[0-9a-f]{12}")
+# Left behind by a write that was cut off: this module and system_migrations (mkstemp).
+TEMPORARY = re.compile(r"\..+\.tbx-[0-9a-f]{12}|\.(system-migrations|triagebox-migration)\.[a-z0-9_]{8}")
 MAX_SAVED_BYTES = 64 * 1024 * 1024
 RESERVE_BYTES = 4 * 1024 * 1024
 TOOL_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
