@@ -32,7 +32,8 @@ def send(connection: socket.socket, message: dict[str, Any], fds: tuple[int, ...
     ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
     try:
         sent = connection.sendmsg([data], ancillary)
-        connection.sendall(data[sent:])
+        if sent < len(data):  # an empty send would fail if the other side has already answered and closed
+            connection.sendall(data[sent:])
     except (BrokenPipeError, ConnectionResetError) as exc:
         raise ChannelClosed("connection closed") from exc
 

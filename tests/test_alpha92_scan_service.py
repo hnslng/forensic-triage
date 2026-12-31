@@ -577,6 +577,19 @@ def test_failure_keeps_the_partial_inventory(fake_helper, job, tmp_path):
     assert (tmp_path / "case" / "scans" / job.name / WORK_NAME).read_bytes() == b"sqlite"
 
 
+def test_other_side_may_answer_and_close_at_once():
+    """The complete message is out; a send of nothing afterwards must not hide the answer."""
+
+    class Quick:
+        def sendmsg(self, buffers, _ancillary):
+            return sum(len(item) for item in buffers)
+
+        def sendall(self, _data):
+            raise BrokenPipeError
+
+    jc.send(Quick(), {"a": 1})
+
+
 def test_timeout_and_cancel_are_reported_as_before(fake_helper, job, tmp_path, monkeypatch):
     fake_helper.reply = {"ok": False, "stopped": True}
     with pytest.raises(scan_process.ScanTimeoutError, match="abgebrochen"):
