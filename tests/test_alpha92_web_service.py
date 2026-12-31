@@ -222,6 +222,24 @@ def test_refusals_of_the_helper_are_conflicts():
         assert web.refusal_status(helper_client.HelperError(code)) == expected
 
 
+def test_update_asked_for_twice_does_not_blame_a_medium(monkeypatch):
+    class Refusing:
+        def __init__(self, *_arguments): pass
+        def __enter__(self): return self
+        def __exit__(self, *_arguments): pass
+        def settimeout(self, _seconds): pass
+        def connect(self, _path): pass
+        def sendmsg(self, *_arguments): pass
+        def recv(self, _size): return b'{"v": 1, "ok": false, "error": "E_BUSY"}'
+
+    monkeypatch.setattr(helper_client.socket, "socket", Refusing)
+    monkeypatch.setattr(helper_client.socket, "SOCK_SEQPACKET", 5, raising=False)
+    for command, words in (("update", "zehn Sekunden warten"), ("eject", "eingehängt")):
+        with pytest.raises(helper_client.HelperError, match=words) as caught:
+            helper_client.ask("/run/x.sock", command)
+        assert caught.value.code == "E_BUSY"
+
+
 def test_guard_is_reserved_in_memory_and_written_by_the_helper_only(helper, tmp_path, monkeypatch):
     monkeypatch.setattr(web, "OWNED_GUARDS", set())
     monkeypatch.setenv("FORENSIC_TRIAGE_OWN_LOCK_DIR", str(tmp_path / "own"))

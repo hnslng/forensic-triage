@@ -32,12 +32,16 @@ MESSAGES = {
     "E_BUSY": "Datenträger ist eingehängt oder in Benutzung, oder es laufen bereits zu viele Sichtungen.",
 }
 
+# The same code means something else for an update: the helper starts each action at most every ten seconds.
+UPDATE_BUSY = "Die Aktion wurde gerade erst gestartet. Bitte zehn Sekunden warten und erneut versuchen."
+
 
 class HelperError(OSError):
     """The helper refused or is not available. Nothing is done here with own rights instead."""
 
-    def __init__(self, code: str) -> None:
-        super().__init__(MESSAGES.get(code, f"Root-Helfer hat die Aktion nicht ausgeführt ({code})."))
+    def __init__(self, code: str, command: str = "") -> None:
+        super().__init__(UPDATE_BUSY if (command, code) == ("update", "E_BUSY") else
+                         MESSAGES.get(code, f"Root-Helfer hat die Aktion nicht ausgeführt ({code})."))
         self.code = code
 
 
@@ -60,7 +64,7 @@ def ask(path: str, command: str, *, descriptor: int | None = None, seconds: floa
         logging.error("root helper: %s", exc)
         raise HelperError("E_UNAVAILABLE") from exc
     if type(reply) is not dict or reply.get("ok") is not True:
-        raise HelperError(str(reply.get("error", "E_INTERNAL")) if type(reply) is dict else "E_INTERNAL")
+        raise HelperError(str(reply.get("error", "E_INTERNAL")) if type(reply) is dict else "E_INTERNAL", command)
     return reply
 
 
