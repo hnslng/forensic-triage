@@ -65,8 +65,29 @@ async function setup(t, override = () => null) {
     const files = [{ path: `MEDIUM-${id}-Offen.zip`, category: 'Archive', container_id: '001:Offen.zip', source: 'readonly_mount' }, { path: 'Offen.zip › Innen.rar', category: 'Archive', source: 'container_index', container_format: 'ZIP' }];
     return route.fulfill({ json: { total: files.length, shown: files.length, files } });
   });
+  await holdStatusPoll(page);
   await page.goto('http://triage.test/', { waitUntil: 'networkidle' });
+  assert.equal(await page.evaluate(() => window.testStatusPolls.length), 1, 'exactly one periodic status poll must be held');
   return { page, requests };
+}
+// The tests put a case, devices or a medium into the page directly, while the synthetic
+// server keeps answering "no case, no devices". The dashboard's own status poll (every
+// 2.5 s) would then rightly end the case in the middle of a test - on a slow machine often
+// enough to look like a random failure. So the poll is held here and only runs when a test
+// asks for it with runStatusPoll(). The first status request on page load is not affected.
+async function holdStatusPoll(page) {
+  await page.addInitScript(() => {
+    const original = window.setInterval.bind(window);
+    window.testStatusPolls = [];
+    window.setInterval = (callback, ...rest) => {
+      if (!/\brefresh\(/.test(String(callback))) return original(callback, ...rest);
+      window.testStatusPolls.push(callback);
+      return 0;
+    };
+  });
+}
+async function runStatusPoll(page, times = 1) {
+  await page.evaluate(async times => { for (let i = 0; i < times; i += 1) await window.testStatusPolls[0](); }, times);
 }
 async function open(page, id) {
   await page.evaluate(id => { activeCaseNumber = 'TEST'; serverActiveCase = { case_number: 'TEST', operator: 'HL' }; updateStartOverlay(); openMedia(id); }, id);
@@ -773,7 +794,9 @@ test('signed offline package uploads through the update dialog and observes comp
   const { page, requests } = await setup(t, async (url, request) => {
     if (url.pathname === '/api/updates/offline') {
       assert.equal(request.method(), 'POST');
-      assert.deepEqual(request.postDataBuffer(), body);
+      // Playwright's WebKit does not expose a File body here (null); the bytes handed to
+      // the browser are therefore compared below, for every engine.
+      if (request.postDataBuffer() !== null) assert.deepEqual(request.postDataBuffer(), body);
       return { status: 202, json: { action: 'offline', update: { state: 'unknown', current_version: '0.2.0a44' } } };
     }
     if (url.pathname === '/api/updates') {
@@ -793,8 +816,16 @@ test('signed offline package uploads through the update dialog and observes comp
   await page.evaluate(() => { activeCaseNumber = 'TEST'; renderUpdateState(); });
   assert.equal(await page.locator('#offlineUpdateInstall').isDisabled(), true);
   await page.evaluate(() => { activeCaseNumber = ''; serverActiveCase = null; renderUpdateState(); });
+  await page.evaluate(() => {
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (data) {
+      window.testUpload = data.arrayBuffer().then(buffer => Array.from(new Uint8Array(buffer)));
+      return send.call(this, data);
+    };
+  });
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#offlineUpdateInstall').click();
+  assert.deepEqual(Buffer.from(await page.evaluate(() => window.testUpload)), body);
   await page.waitForFunction(() => document.getElementById('offlineUpdateMessage').textContent.includes('OFFLINE-UPDATE INSTALLIERT'));
   assert.equal(requests.filter(item => item.path === '/api/updates/offline').length, 1);
   assert.ok(polls >= 2);
@@ -2882,4 +2913,27 @@ test('storing a partial result is shown as unfinished, without cancel button or 
   assert.equal(await page.locator('button[data-scan-device]').isDisabled(), true);
   await page.evaluate(device => { runningPaths.delete(device.path); renderDevices([device], [], [], []); }, device);
   assert.equal(await card.getAttribute('data-state'), 'ready');
+});
+
+test('status poll leaves an open case view and dialog alone and ends them only when the device ends the case', async t => {
+  let active = { case_number: 'TEST', operator: 'HL' };
+  const { page, reference } = await setupMetadata(t, async url => url.pathname === '/api/status'
+    ? { json: { devices: [], cases: [], active_case: active, update: {} } } : null);
+  await selectMetadata(page, reference.year24.evaluation_id);
+  await page.locator('#inventoryPeriod').selectOption('in');
+  await page.locator('#openPeriodEvaluation').click();
+  await runStatusPoll(page, 5);
+  assert.equal(await page.locator('#periodEvaluationModal').isVisible(), true);
+  await page.locator('#closePeriodEvaluation').click();
+  await runStatusPoll(page, 5);
+  assert.equal(await page.locator('#startOverlay').isVisible(), false);
+  assert.equal(await page.locator('#inventoryApply').isVisible(), true);
+  assert.equal(await page.locator('#inventoryPeriod').inputValue(), 'in');
+  assert.equal(await page.evaluate(() => analysisData?.evaluation_id), reference.year24.evaluation_id);
+  await page.locator('#openPeriodEvaluation').click();
+  active = null;
+  await runStatusPoll(page);
+  assert.equal(await page.locator('#periodEvaluationModal').isVisible(), false);
+  assert.equal(await page.locator('#startOverlay').isVisible(), true);
+  assert.equal(await page.locator('#results').isVisible(), false);
 });
