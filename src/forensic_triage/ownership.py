@@ -166,7 +166,8 @@ class Protocol:
         self.path = path
         with open(path, encoding="utf-8") as stream:
             self.head = json.loads(stream.readline())
-        if self.head.get("format") != FORMAT or not isinstance(self.head.get("directory"), str):
+        if not isinstance(self.head, dict) or self.head.get("format") != FORMAT or \
+                not isinstance(self.head.get("directory"), str):
             raise OwnershipError(f"Übergabeprotokoll ist nicht lesbar: {path}")
 
     def intact(self) -> bool:
@@ -443,7 +444,7 @@ class Handover:
         try:
             if Protocol(item).intact():
                 return True
-        except (OwnershipError, ValueError, AttributeError):
+        except (OwnershipError, ValueError):
             pass
         os.rename(item, f"{item.rsplit('.', 1)[0]}-{int(time.time())}.damaged")
         _sync_directory(self.store)
@@ -459,6 +460,10 @@ class Handover:
         for item in listed:  # first of all: nothing changes if one of them cannot be read
             if not Protocol(item).intact():
                 raise OwnershipError(f"Übergabeprotokoll ist beschädigt: {item}")
+        for name in sorted(os.listdir(self.store)) if listed else []:
+            if name.endswith(".damaged"):
+                say(f"ACHTUNG: {self.store}/{name} ist beschädigt. Nur dort genannte Dateien erhalten den "
+                    "Eigentümer ihres Verzeichnisses.")
         for item in reversed(listed):
             protocol = Protocol(item)
             path = protocol.head["directory"]

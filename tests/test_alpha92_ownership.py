@@ -312,12 +312,14 @@ def test_damaged_protocol_is_put_aside_and_never_used(tmp_path, owners, data, da
     protocol = tmp_path / "store/000001.open"
     protocol.write_bytes(damage(protocol.read_bytes()))
     before = owners.of(data)
-    with pytest.raises((own.OwnershipError, ValueError, AttributeError)):
+    with pytest.raises((own.OwnershipError, ValueError)):
         handover(tmp_path).give_back()
     assert owners.of(data) == before
     handover(tmp_path).hand_over(str(data))
     assert set(owners.of(data).values()) == {WEB} and "beschädigt" in capsys.readouterr().out
     assert len(list((tmp_path / "store").glob("*.damaged"))) == 1
+    handover(tmp_path).give_back()
+    assert WEB not in owners.of(data).values() and "Nur dort genannte Dateien" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", ["../x", "a/../../x", "", "a/", ".."])

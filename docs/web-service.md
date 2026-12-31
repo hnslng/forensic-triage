@@ -43,7 +43,7 @@ Bevor eine Datei den Eigentümer wechselt, steht ein vollständiges Protokoll au
 | `.open` | vollständig, Übergabe läuft; der nächste Start setzt sie fort |
 | `.done` | abgeschlossen und geprüft |
 | `.returned` | an die früheren Eigentümer zurückgegeben |
-| `.damaged` | beschädigt und beiseitegelegt; eine Rückgabe wird dann abgelehnt |
+| `.damaged` | beschädigt und beiseitegelegt. Nur dort genannte Dateien erhalten bei einer Rückgabe den Eigentümer ihres Verzeichnisses; das Skript weist darauf hin |
 
 - **Unterbrechung:** Nach Prozessabbruch oder Stromausfall macht der nächste Start an derselben Stelle weiter. Die früheren Eigentümer gehen nicht verloren.
 - **Abweichung:** Eine unerwartet veränderte Datei wird im Protokoll und im Journal gemeldet. Der Dienst startet trotzdem.
