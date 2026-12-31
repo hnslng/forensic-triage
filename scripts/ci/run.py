@@ -206,11 +206,14 @@ class Run:
         system = platform.system().lower()
         for failure in result["failures"]:
             name = failure["name"]
-            done = subprocess.run(["node", "--test", "--test-reporter=tap",
-                                   f"--test-name-pattern=^{re.escape(name).replace(chr(92) + ' ', ' ')}$",
-                                   "tests/test_web_ui.cjs"], cwd=self.src, env=env, capture_output=True, text=True,
-                                  timeout=300)
-            passed = done.returncode == 0 and re.search(r"^# pass 1$", done.stdout, re.M) is not None
+            try:
+                done = subprocess.run(["node", "--test", "--test-reporter=tap",
+                                       f"--test-name-pattern=^{re.escape(name).replace(chr(92) + ' ', ' ')}$",
+                                       "tests/test_web_ui.cjs"], cwd=self.src, env=env, capture_output=True, text=True,
+                                      timeout=300)
+                passed = done.returncode == 0 and re.search(r"^# pass 1$", done.stdout, re.M) is not None
+            except subprocess.TimeoutExpired:  # e.g. the file itself is reported as failed
+                passed = False
             failure["isolated_rerun"] = "passed" if passed else "failed"
             entry = next((k for k in known if k["test"] == name and k["engine"] == engine
                           and system in k["platforms"]), None)

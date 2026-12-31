@@ -36,7 +36,13 @@ async function setup(t, override = () => null) {
   const requests = [], errors = [];
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/*', async route => {
+  // A failed check in here belongs to this test, not to whatever node:test is running then.
+  await page.route('**/*', route => answer(route).catch(error => {
+    if (page.isClosed()) return null;
+    errors.push(error.message);
+    return route.abort().catch(() => null);
+  }));
+  async function answer(route) {
     const request = route.request(), url = new URL(request.url());
     requests.push({ method: request.method(), path: url.pathname, query: url.search });
     assert.equal(url.hostname, 'triage.test');
@@ -64,10 +70,13 @@ async function setup(t, override = () => null) {
     if (kind === 'container') return route.fulfill({ json: { ...pageData(url.searchParams.get('prefix') ? [entry('Dokumente/Rechnung.pdf')] : [entry('Dokumente', 'directory')]), container_status: 'ok' } });
     const files = [{ path: `MEDIUM-${id}-Offen.zip`, category: 'Archive', container_id: '001:Offen.zip', source: 'readonly_mount' }, { path: 'Offen.zip › Innen.rar', category: 'Archive', source: 'container_index', container_format: 'ZIP' }];
     return route.fulfill({ json: { total: files.length, shown: files.length, files } });
-  });
+  }
   await holdStatusPoll(page);
   await page.goto('http://triage.test/', { waitUntil: 'networkidle' });
   assert.equal(await page.evaluate(() => window.testStatusPolls.length), 1, 'exactly one periodic status poll must be held');
+  // A shown device would otherwise start a sighting on its own after a moment; tests about
+  // the automatic start switch it on themselves.
+  await page.evaluate(() => { document.getElementById('autoScanToggle').checked = false; });
   return { page, requests };
 }
 // The tests put a case, devices or a medium into the page directly, while the synthetic
