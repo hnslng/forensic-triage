@@ -48,6 +48,11 @@ activate() { # activate RELEASE: service files of that release, then its code
 }
 
 if activate "$PREVIOUS"; then
+  # Its web service runs as root: the stored data gets its previous owners back (docs/web-service.md).
+  if ! grep -q '^User=triagebox-web$' "$UNITS/forensic-triage-web.service" && [[ -d /var/lib/triagebox-ownership ]]; then
+    python3 -I "$CURRENT/src/forensic_triage/web_prepare.py" give-back ||
+      echo "Die Vorversion arbeitet trotzdem; Wiederholung: sudo python3 -I $CURRENT/src/forensic_triage/web_prepare.py give-back" >&2
+  fi
   echo "Aktiv: $("$LINK/.venv/bin/forensic-triage-web" --version) ($PREVIOUS)"
   exit 0
 fi

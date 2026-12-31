@@ -31,8 +31,9 @@ ExecStopPost=-+/usr/bin/rm -f /run/udev/rules.d/70-triagebox-media.rules
 Restart=on-failure
 RestartSec=2
 KillMode=control-group
-# The first start after an update hands over every stored file.
-TimeoutStartSec=300
+# The first start after an update hands over every stored file. No limit for the whole, but
+# web_prepare.py is ended as soon as it makes no progress for five minutes.
+TimeoutStartSec=infinity
 TimeoutStopSec=10
 UMask=0027
 CapabilityBoundingSet=
@@ -45,7 +46,7 @@ PrivateTmp=true
 PrivateMounts=true
 # No disk, no optical drive, no USB device: they can be neither read nor written from here.
 DevicePolicy=closed
-InaccessiblePaths=-/run/usbmuxd -/run/dbus/system_bus_socket -/var/lib/triagebox-mobile -/var/lib/triagebox-web
+InaccessiblePaths=-/run/usbmuxd -/run/dbus/system_bus_socket -/var/lib/triagebox-mobile -/var/lib/triagebox-web -/var/lib/triagebox-ownership
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectKernelLogs=true

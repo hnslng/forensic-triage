@@ -31,49 +31,6 @@ def tree(root: Path) -> dict[str, tuple[int, int]]:
 
 # ------------------------------------------------------------------ handing data over
 
-@pytest.fixture
-def given(monkeypatch):
-    """Record what would change hands; works without root."""
-    names: list[int] = []
-    monkeypatch.setattr(wp.os, "fchown", lambda descriptor, uid, gid: names.append(os.fstat(descriptor).st_ino))
-    return names
-
-
-def test_everything_below_is_handed_over_and_links_are_left_alone(tmp_path, given):
-    data, outside = tmp_path / "data", tmp_path / "outside"
-    (data / "fall/media").mkdir(parents=True)
-    (data / "fall/media/a").write_text("a")
-    outside.mkdir()
-    (outside / "geheim").write_text("x")
-    (data / "link").symlink_to(outside)
-    (data / "file-link").symlink_to(outside / "geheim")
-    os.link(outside / "geheim", data / "zweiter-name")
-    os.mkfifo(data / "fifo")
-    assert wp.hand_over(str(data), FOREIGN, FOREIGN, lambda: False) == 4
-    expected = [data / "fall/media/a", data / "fall/media", data / "fall", data]
-    assert given == [path.stat().st_ino for path in expected]  # contents first, the directory itself last
-
-
-def test_nothing_is_changed_twice_and_a_rollback_keeps_the_top_directory(tmp_path, given):
-    data = tmp_path / "data"
-    data.mkdir()
-    (data / "a").write_text("a")
-    assert wp.hand_over(str(data), os.getuid(), data.stat().st_gid, lambda: False) == 0 and given == []
-    with pytest.raises(wp.PrepareError, match="zurückgenommen"):
-        wp.hand_over(str(data), FOREIGN, FOREIGN, lambda: True)
-    assert data.stat().st_ino not in given
-
-
-def test_file_system_without_owners_is_no_error(tmp_path, monkeypatch, capsys):
-    (tmp_path / "a").write_text("a")
-
-    def refuse(*_args):
-        raise PermissionError(1, "Operation not permitted")
-    monkeypatch.setattr(wp.os, "fchown", refuse)
-    assert wp.hand_over(str(tmp_path), FOREIGN, FOREIGN, lambda: False) == 0
-    assert "Eigentümer nicht änderbar" in capsys.readouterr().out
-
-
 @pytest.mark.parametrize("path", ["/", "/etc", "/etc/forensic-triage", "/usr/share/x", "/var", "/var/lib", "/run/x", "relativ",
                                   "/var/lib/forensic-triage", "/var/lib/triagebox-jobs/x", "/opt", "/opt/triagebox/release"])
 def test_no_part_of_the_system_is_handed_over(path):
@@ -131,7 +88,7 @@ def test_account_is_secured_before_any_data_changes_hands(tmp_path, monkeypatch)
         order.append("data")
         raise wp.PrepareError("genug")
 
-    monkeypatch.setattr(wp, "hand_over", give)
+    monkeypatch.setattr(wp.ownership.Handover, "hand_over", give)
     with pytest.raises(wp.PrepareError, match="genug"):
         wp.prepare({"FORENSIC_TRIAGE_CASEFILES_ROOT": str(tmp_path / "x/casefiles")}, "/opt/x")
     assert order == [("mark", FOREIGN, FOREIGN), "data"]
@@ -197,7 +154,7 @@ def test_as_root_owner_verifier_and_real_access(tmp_path):
     (tmp_path / "zu").chmod(0o700)
     data.chmod(0o750)
     assert wp.check_as(FOREIGN, FOREIGN, [FOREIGN], [str(data)], []) != ""
-    wp.hand_over(str(data), FOREIGN, FOREIGN, lambda: False)
+    wp.ownership.Handover(FOREIGN, FOREIGN, str(tmp_path / "protokolle")).hand_over(str(data))
     assert set(tree(data).values()) == {(FOREIGN, FOREIGN)} and data.stat().st_uid == FOREIGN
     problem = wp.check_as(FOREIGN, FOREIGN, [FOREIGN], [str(data)], [])
     assert str(tmp_path / "zu") in problem  # the closed directory above is named
@@ -370,4 +327,7 @@ def test_manual_return_switches_the_service_files_too():
 def test_preparation_uses_the_standard_library_only():
     source = (ROOT / "src/forensic_triage/web_prepare.py").read_text()
     assert set(re.findall(r"^\s*(?:import|from) (\w+)", source, re.M)) <= {
-        "__future__", "os", "pwd", "stat", "subprocess", "sys", "typing", "safe_paths", "json"}
+        "__future__", "os", "pwd", "stat", "subprocess", "sys", "typing", "safe_paths", "ownership", "json"}
+    source = (ROOT / "src/forensic_triage/ownership.py").read_text()
+    assert set(re.findall(r"^\s*(?:import|from) (\w+)", source, re.M)) <= {
+        "__future__", "errno", "hashlib", "json", "os", "re", "signal", "stat", "time", "typing", "safe_paths"}

@@ -12,9 +12,10 @@ what it needs and nothing more:
 Then it checks, with the rights of the service, that all of this is really accessible. If not, the service
 does not start and the journal names the directory in the way. Every step may be repeated; nothing is done
 to file contents. Files are changed through descriptors, links are never followed below a directory that
-somebody else controls.
+somebody else controls. ``ownership.py`` records who owned what and can undo it: ``web_prepare.py give-back``
+(used by ``scripts/return_to_previous.sh``).
 
-Standard library only (plus ``safe_paths.py`` next to it), started with ``python3 -I``.
+Standard library only (plus ``safe_paths.py`` and ``ownership.py`` next to it), started with ``python3 -I``.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Callable, Mapping
 
 # Appended, not inserted: a module of this package must never shadow one of the standard library.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+import ownership  # noqa: E402
 import safe_paths  # noqa: E402
 
 USER = "triagebox-web"
@@ -46,6 +48,7 @@ ACTION!="remove", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ENV{UDISKS_IGNORE}="1",
 # Never handed over, whatever the configuration says, and nothing above or directly at them either.
 SYSTEM = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr",
           "/var/lib/forensic-triage", "/var/lib/triagebox-jobs", "/var/lib/triagebox-mobile", "/var/lib/triagebox-web",
+          "/var/lib/triagebox-ownership",
           "/var/lib/dpkg", "/var/lib/systemd", "/var/log")
 
 
@@ -80,47 +83,6 @@ def refuse_system_path(path: str, release: str) -> None:
                     for item in SYSTEM) or os.path.realpath(release).startswith(candidate + "/") or \
                 candidate == os.path.realpath(release):
             raise PrepareError(f"Datenverzeichnis ist nicht zulässig: {path[:120]}")
-
-
-class Owner:
-    """Hands trees over to one user."""
-
-    def __init__(self, uid: int, gid: int) -> None:
-        self.uid, self.gid = uid, gid
-        self.changed = 0
-
-    def _give(self, descriptor: int, info: os.stat_result) -> None:
-        if (info.st_uid, info.st_gid) != (self.uid, self.gid):
-            os.fchown(descriptor, self.uid, self.gid)
-            self.changed += 1
-
-    def tree(self, folder: int, device: int) -> None:
-        """Everything below the open directory *folder* on the same file system; links stay what they are."""
-        with os.scandir(folder) as entries:
-            names = [entry.name for entry in entries]
-        for name in names:
-            info = os.stat(name, dir_fd=folder, follow_symlinks=False)
-            if info.st_dev != device or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                continue
-            own = (info.st_uid, info.st_gid) == (self.uid, self.gid)
-            if stat.S_ISREG(info.st_mode):
-                if own:
-                    continue
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-            else:
-                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-            descriptor = os.open(name, flags, dir_fd=folder)
-            try:
-                opened = os.fstat(descriptor)
-                if stat.S_ISDIR(opened.st_mode):
-                    self.tree(descriptor, device)
-                elif not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-                    # A second name could lie anywhere on this file system.
-                    say(f"übersprungen (mehrere Namen oder kein Dateiobjekt): {name[:80]!r}")
-                    continue
-                self._give(descriptor, opened)
-            finally:
-                os.close(descriptor)
 
 
 def make_missing(path: str) -> None:
@@ -161,24 +123,6 @@ def open_way(path: str, gid: int) -> None:
         finally:
             os.close(folder)
         current = os.path.dirname(current)
-
-
-def hand_over(path: str, uid: int, gid: int, going_back: Callable[[], bool]) -> int:
-    folder, _trusted = safe_paths.open_directory(path)
-    try:
-        info = os.fstat(folder)
-        owner = Owner(uid, gid)
-        try:
-            owner.tree(folder, info.st_dev)
-            if going_back():
-                raise PrepareError("Ein Update wird gerade zurückgenommen")
-            owner._give(folder, info)
-        except PermissionError as exc:
-            # File systems without owners (exFAT, some network shares); the access check below decides.
-            say(f"Eigentümer nicht änderbar: {path}: {exc.strerror}")
-        return owner.changed
-    finally:
-        os.close(folder)
 
 
 def keep_account(uid: int, gid: int, mark: str = ACCOUNT_MARK) -> None:
@@ -347,7 +291,7 @@ def check_as(uid: int, gid: int, groups: list[int], writable: list[str], readabl
     return problem or ("" if status == 0 else "Zugriffsprüfung wurde abgebrochen")
 
 
-def prepare(environment: Mapping[str, str], release: str) -> None:
+def prepare(environment: Mapping[str, str], release: str, progress: ownership.Progress | None = None) -> None:
     try:
         account = pwd.getpwnam(USER)
     except KeyError:
@@ -364,12 +308,11 @@ def prepare(environment: Mapping[str, str], release: str) -> None:
     for path in directories:
         refuse_system_path(path, release)
     keep_account(account.pw_uid, account.pw_gid)
+    handover = ownership.Handover(account.pw_uid, account.pw_gid, going_back=going_back, progress=progress)
     for path in directories:
         make_missing(path)
         open_way(path, account.pw_gid)
-        changed = hand_over(path, account.pw_uid, account.pw_gid, going_back)
-        if changed:
-            say(f"{path}: {changed} Objekte dem Webdienst übergeben")
+        handover.hand_over(path)
     auth = environment.get("FORENSIC_TRIAGE_WEB_AUTH_FILE", "").strip() or DEFAULT_AUTH
     allow_verifier(auth, account.pw_gid)
     guard = environment.get("FORENSIC_TRIAGE_UPDATE_GUARD_FILE", "").strip() or DEFAULT_GUARD
@@ -385,17 +328,40 @@ def prepare(environment: Mapping[str, str], release: str) -> None:
         raise PrepareError(problem)
 
 
-def main() -> int:
+def give_back() -> None:
+    """After the return to a release whose web service runs as root."""
+    try:
+        account = pwd.getpwnam(USER)
+    except KeyError:
+        raise PrepareError(f"Benutzer {USER} fehlt") from None
+    with ownership.Progress() as progress:
+        changed = ownership.Handover(account.pw_uid, account.pw_gid, progress=progress).give_back()
+    say(f"{changed} Objekte an die früheren Eigentümer zurückgegeben")
+
+
+def main(arguments: list[str]) -> int:
     if os.geteuid() != 0:
         say("nur als root (ExecStartPre des Webdienstes)")
         return 2
+    if arguments == ["give-back"]:
+        try:
+            give_back()
+        except (PrepareError, ownership.OwnershipError, OSError, ValueError) as exc:
+            say(f"Rückgabe der Falldaten nicht möglich: {exc}")
+            return 1
+        return 0
+    if arguments:
+        say("unbekannter Aufruf")
+        return 2
     try:
-        prepare(os.environ, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
-    except (PrepareError, OSError) as exc:
+        # The unit has no time limit; whoever makes no progress for minutes is ended by the alarm.
+        with ownership.Progress() as progress:
+            prepare(os.environ, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), progress)
+    except (PrepareError, ownership.OwnershipError, OSError, ValueError) as exc:
         say(f"TRIAGE//BOX startet nicht: {exc}")
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
