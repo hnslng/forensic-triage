@@ -1,6 +1,6 @@
 # Alpha 92 – Entwicklungsstand (nicht veröffentlicht)
 
-Stand: **30. Dezember 2026**, Branch `feature/alpha92-privilege-separation` (baut auf Alpha 91 auf). Kein Release, kein Merge in `main`, Prüfung nur in der DEV-VM mit synthetischen Medien. Alpha 92 setzt Alpha 91 voraus.
+Stand: **31. Dezember 2026**, Branch `feature/alpha92-privilege-separation` (baut auf Alpha 91 auf). Kein Release, kein Merge in `main`, Prüfung nur in der DEV-VM mit synthetischen Medien. Alpha 92 setzt Alpha 91 voraus.
 
 Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Vorgänger: [alpha91-development-status.md](alpha91-development-status.md)
 
@@ -8,11 +8,48 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Vorgänger: [alpha91-developme
 |---|---|---|
 | 7 | Telefon-Dienst ohne root ([Einzelheiten](mobile-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Telefone |
 | 8 | Sichtung ohne volle Rechte: Scan-Benutzer, abgehängte Mounts, TSK-Sandbox ([Einzelheiten](scan-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Medien |
-| 9 | Webdienst unprivilegiert, Helfer aktiv | offen |
+| 9 | Webdienst ohne root, Aktionen nur über den Helfer ([Einzelheiten](web-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Hardware |
 | 10 | Eigentümermigration | offen |
 | 11 | Gesamtprüfung und Pi-Abnahme | offen |
 
-Der Webdienst läuft bis AP9 weiter als root. Einhängen und Schreibschutz bleiben dauerhaft bei einem kleinen root-Vermittler.
+Webdienst, Sichtung, Archivparser und Telefonwerkzeuge laufen ohne root. Root behalten nur der Helfer mit fester Befehlsliste, der Vermittler (Einhängen, Schreibschutz), die Startvorbereitung des Webdienstes und der Updater.
+
+## Testergebnisse AP9 (Commit `5436dee`)
+
+Updates liefen vom Stand `62b771c` (Alpha 91) auf ein signiertes Testrelease dieses Commits mit erhöhter Versionsnummer. Die mit ¹ markierten Prüfungen liefen auf `6d724a5`; danach änderte sich nur eine Zeile beim Senden an den Scan-Vermittler. Die mit ² markierten liefen kurz vor `ec3f580`; danach kamen die Startvorbereitung (Benutzer bleibt erhalten) und eine Zeile der Dienstdatei hinzu.
+
+| Prüfung | Ergebnis |
+|---|---|
+| pytest macOS | 1091 bestanden, 12 übersprungen |
+| CI-Stufe `full` (DEV) | pytest 1094/9, Chromium 128/128, WebKit 123/128 (vier bekannte Fehler und ein wechselnd fehlschlagender Test, siehe unten); Gesamturteil der Stufe deshalb FAIL |
+| CI-Stufe `linux` (DEV, root) | PASS |
+| Neuinstallation, Rechte, Abläufe über die Oberfläche, Ausbruchsversuche aus der echten Dienst-Unit, Startvorbereitung | 91 von 91 Prüfpunkten, kein Ausbruch erfolgreich |
+| Start mit 50.000 gespeicherten Dateien | Übergabe 1,0 s, danach 0,5 s je Start |
+| Auswerfen, Neustart über die Oberfläche, Updateprüfung, Betrieb ohne Helfer (Neustart ²) | bestanden; ohne Helfer werden Aktionen abgelehnt |
+| Update online (mit voller Testsuite) und offline, Rückkehr von Hand, erneutes Update ¹ | bestanden, Falldaten und Einstellungen unverändert |
+| Neue Version startet nicht, Daten schon übergeben ¹ | Alpha 91 läuft wieder, keine Datei ohne gültigen Benutzer |
+| Updates ab Alpha 92 über die Oberfläche, online, offline und mit Fehlschlag ² | bestanden |
+| Abbrüche beim Update 91 → 92 (`SIGKILL` und harter Neustart) | 148 von 148 eindeutig alt oder neu, davon 16 zurückgenommen nach der Datenübergabe ¹ |
+| Abbrüche beim Update ab Alpha 92 | 48 von 48 eindeutig alt oder neu ¹ |
+| Sichtung: Vergleich mit den Testmedien, Ausbruchsversuche, 14 Unterbrechungen, beendeter Helfer | bestanden |
+| Telefon-Dienst | bestanden |
+
+Durch die Tests gefunden und behoben:
+
+- Nach einem zurückgenommenen Update 91 → 92 löschte der Updater den Benutzer `triagebox-web`, obwohl ihm schon Falldateien gehörten. Seine Nummer hätte später ein fremder Benutzer bekommen können.
+- Die Startvorbereitung hätte bei einem späteren Rückfall auf Alpha 92 auch die wiederhergestellte Version blockiert.
+- Ohne Helfer meldete die Oberfläche fälschlich ein laufendes Update.
+- Antwortete der Scan-Vermittler sofort und legte auf, konnte seine Antwort verloren gehen („connection closed“). Aufgefallen durch einen selten fehlschlagenden Test.
+- Zwei CI-Schritte prüften die Parser-Sandbox noch in der Umgebung des Webdienstes statt in der des Vermittlers.
+
+WebKit unter Linux: „quality is visible on cards …“ schlug in zwei von vier AP9-Läufen fehl, „metadata combined filters …“ in einem. Beide fielen schon am 01.12.2026 mit Alpha 90 (`75b4639`) auf; Oberfläche und Browsertests sind seit Alpha 89 unverändert, und auf demselben Commit besteht der Lauf auch. Die Ursache ist nicht geklärt. Die Tests stehen bewusst nicht in der Liste bekannter Fehler.
+
+## Offen aus AP9
+
+- Echte Hardware: Wiederaktivieren eines ausgeworfenen Sticks, Unterspannungsanzeige auf dem Raspberry Pi.
+- Übergabe sehr großer Fallbestände auf langsamen Speichern (AP10).
+- Ein übernommener Webdienst kann weiterhin Fallakten lesen und ändern. Die Verbindung zum Browser ist unverschlüsselt.
+- `scripts/ci/deploy_in_vm.sh` führt keine Systemmigrationen aus und ist für Alpha 92 nicht geeignet.
 
 ## Testergebnisse AP8 (Commit `c715b78`)
 
@@ -73,4 +110,4 @@ Durch die Tests gefunden und behoben:
 ## Offen aus AP7
 
 - Echte Android-Telefone, iPhones (Kopplung, App-Liste) und Raspberry Pi.
-- Der Socket von `usbmuxd` ist weiter für alle lokalen Benutzer erreichbar (AP9).
+- Der Socket von `usbmuxd` ist weiter für lokale Benutzer erreichbar, seit AP9 aber nicht mehr für den Webdienst.
