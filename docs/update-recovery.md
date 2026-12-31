@@ -34,7 +34,8 @@ Das neue Release gilt als gesund, wenn der Hauptprozess des Webdienstes aus dem 
 
 - **Das Update von Alpha 90 auf 91 führt noch der Updater von Alpha 90 aus**, also ohne dieses Journal. Der Schutz gilt ab dem ersten Update, das von Alpha 91 ausgeht.
 - Migrationsschritte außerhalb von `ensure_group`, `ensure_user`, `ensure_directory`, `install_file`, `install_unit`, `enable_unit` und `daemon_reload` deckt die Sicherung nicht ab. Hat ein solcher Schritt begonnen, gibt es keinen automatischen Rückfall; der Webdienst bleibt gestoppt.
-- Eigentümer ganzer Fall- und Ergebnisbäume werden nicht gesichert. Nach einem Rückfall von Alpha 92 auf 91 können einzelne Dateien dem Benutzer `triagebox-web` gehören; Alpha 91 läuft als root und stört sich nicht daran.
+- Eigentümer ganzer Fall- und Ergebnisbäume sichert nicht der Updater, sondern das [Übergabeprotokoll](web-service.md#übergabe-mit-protokoll) von Alpha 92. Nach einem **automatischen** Rückfall auf 91 können Dateien weiter dem Benutzer `triagebox-web` gehören; Alpha 91 läuft als root und stört sich nicht daran. Das nächste Update setzt das Protokoll fort.
+- Alpha 91 erzwingt die Statusdatei nicht auf den Datenträger. Ein Stromausfall in den ersten Sekunden des Updates 91 → 92 kann eine leere Updatemeldung hinterlassen; das Gerät arbeitet unverändert mit Alpha 91. Ab Alpha 92 behoben.
 - Nach einem Abbruch kann ein bereits hochgeladenes, signiertes Paket im Spool liegen bleiben. Es wird nur auf Anforderung und nach erneuter Signaturprüfung verwendet und vom nächsten Upload ersetzt.
 - Wurde der Updater mit `SIGKILL` beendet, sperrt seine Anforderungsdatei neue Sichtungen und Updates bis zu 30 Sekunden.
 - Aktualisiert Debian währenddessen `systemd` selbst (`unattended-upgrades`), verlieren wartende `systemctl`-Befehle ihre Verbindung. Das Update läuft weiter; schlägt dadurch ein Schritt fehl, stellt der Updater den alten Stand wieder her.
@@ -51,6 +52,8 @@ Ab Alpha 92 wechselt ein Skript Programm und Dienstdateien zusammen. Es lehnt ab
 ```bash
 sudo /opt/triagebox-current/scripts/return_to_previous.sh
 ```
+
+Läuft der Webdienst der Vorversion als root (Alpha 91), erhalten die Falldaten danach ihre früheren Eigentümer zurück. Misslingt nur das, arbeitet die Vorversion trotzdem; das Skript nennt den Befehl zum Wiederholen.
 
 In Alpha 91 selbst (Rückkehr auf eine noch ältere Version, root) genügt es, den Link umzusetzen und den Dienst neu zu starten:
 

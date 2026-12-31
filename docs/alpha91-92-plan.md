@@ -84,7 +84,7 @@ Alpha 91 bleibt **Systemgeneration 1 und rückwärtskompatibel**: Der Alpha-90-U
 
 ## 6. Migrationen und Wiederherstellung
 
-`0001-root-helper` Helfer-Units, ausgeschaltet (Alpha 91) · in Alpha 92: `0002-mobile-service` Telefon-Dienst mit Benutzer (AP7) · `0003-scan-service` Scan-Benutzer, Helfer eingeschaltet (AP8) · danach `0004` Eigentümerwechsel mit Journal · `0005` Web-/Scan-Units. Keine neuen Systempakete.
+`0001-root-helper` Helfer-Units, ausgeschaltet (Alpha 91) · in Alpha 92: `0002-mobile-service` Telefon-Dienst mit Benutzer (AP7) · `0003-scan-service` Scan-Benutzer, Helfer eingeschaltet (AP8) · `0004` und `0005` entfallen: Der Updater von Alpha 91 lehnt neue Operationen ab, der Eigentümerwechsel läuft mit Protokoll in der Startvorbereitung des Webdienstes (AP10), die Units kamen mit AP8/AP9. Keine neuen Systempakete.
 
 Neue Operationen bringt der Migrationsrunner aus dem verifizierten Kandidaten selbst mit. Der Alpha-90-Updater stellt nach einem Fehlschlag keine Unit-Dateien wieder her und blockiert bei Systemgeneration 2 den Rückfall.
 
@@ -104,4 +104,4 @@ Alpha 91: `minimum_updater_generation: 2`, `minimum_installed_version: 0.2.0a90`
 
 **AP1** umgesetzt (Abnahme in der DEV-VM siehe [Entwicklungsstand](alpha91-development-status.md)); **AP2** abgeschlossen. **AP3** abgeschlossen (Commit `399c880`). **AP4** abgeschlossen (Commit `f95b017`). **AP5** abgeschlossen (Commit `9cdf2e8`). **AP6** abgeschlossen (geprüfter Stand `5b0f1b7`, nur DEV-VM). Alpha 91 ist nicht veröffentlicht; Merge, Signatur, Tag und Release brauchen eine ausdrückliche Freigabe. Nächster Schritt: **AP7** (Mobil-Dienst getrennt, erster Teil von Alpha 92).
 
-**AP7** abgeschlossen (Commit `00df483`, nur DEV-VM, ohne echte Telefone). **AP8** abgeschlossen (Commit `c715b78`, nur DEV-VM, ohne echte Medien). **AP9** abgeschlossen (Commit `5436dee`, nur DEV-VM, ohne echte Hardware). Als Nächstes **AP10**: Eigentümerwechsel der Bestandsdaten mit Journal. Veröffentlichung von Alpha 91 und 92 nur nach Freigabe.
+**AP7** abgeschlossen (Commit `00df483`, nur DEV-VM, ohne echte Telefone). **AP8** abgeschlossen (Commit `c715b78`, nur DEV-VM, ohne echte Medien). **AP9** abgeschlossen (Commit `5436dee`, nur DEV-VM, ohne echte Hardware). **AP10** abgeschlossen (Commit `9853f26`, nur DEV-VM, ohne echte Hardware). Als Nächstes **AP11**: Gesamtprüfung und Pi-Abnahme. Veröffentlichung von Alpha 91 und 92 nur nach Freigabe.

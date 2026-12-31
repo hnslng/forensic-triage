@@ -9,10 +9,33 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Vorgänger: [alpha91-developme
 | 7 | Telefon-Dienst ohne root ([Einzelheiten](mobile-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Telefone |
 | 8 | Sichtung ohne volle Rechte: Scan-Benutzer, abgehängte Mounts, TSK-Sandbox ([Einzelheiten](scan-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Medien |
 | 9 | Webdienst ohne root, Aktionen nur über den Helfer ([Einzelheiten](web-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Hardware |
-| 10 | Eigentümermigration | offen |
+| 10 | Übergabe der Falldaten mit Protokoll, fortsetzbar und umkehrbar ([Einzelheiten](web-service.md#übergabe-mit-protokoll)) | **abgeschlossen** in der DEV-VM, ohne echte Hardware |
 | 11 | Gesamtprüfung und Pi-Abnahme | offen |
 
 Webdienst, Sichtung, Archivparser und Telefonwerkzeuge laufen ohne root. Root behalten nur der Helfer mit fester Befehlsliste, der Vermittler (Einhängen, Schreibschutz), die Startvorbereitung des Webdienstes und der Updater.
+
+## Testergebnisse AP10 (Commit `9853f26`)
+
+Updates liefen vom Stand `62b771c` (Alpha 91) auf ein signiertes Testrelease dieses Commits mit erhöhter Versionsnummer.
+
+| Prüfung | Ergebnis |
+|---|---|
+| pytest macOS | 1112 bestanden, 13 übersprungen; darin ein simulierter Abbruch an jedem Schreibschritt, auch beim Fortsetzen und bei der Rückgabe |
+| CI-Stufe `full` (DEV) | **PASS**: pytest 1115/10, Chromium 129/129, WebKit 129/129 |
+| CI-Stufe `linux` (DEV, root) | PASS |
+| 16 × `SIGKILL` während der Übergabe von 20.000 Dateien | danach jeweils vollständig, Inhalte unverändert, Rückgabe richtig |
+| 6 harte Neustarts der VM während der Übergabe | wie oben |
+| Gebremster Speicher (100, 5 und 2 Zugriffe je Sekunde) | 68, 136 und 410 s, vollständig; das frühere Zeitlimit von 300 s hätte den letzten Lauf abgebrochen |
+| Rechte, Abläufe, Ausbruchsversuche, Startvorbereitung | bestanden |
+| Update 91 → 92 mit Fehlschlag, online und offline, Rückkehr von Hand mit Rückgabe, erneutes Update | bestanden, Falldaten und Einstellungen unverändert |
+| Abbrüche beim Update 91 → 92 (`SIGKILL` und harter Neustart) | 148 von 148 eindeutig alt oder neu; einmal war danach die Updatemeldung leer (bekannter Fehler im Updater von Alpha 91, in Alpha 92 behoben) |
+| Abbrüche beim Update ab Alpha 92 | 48 von 48 eindeutig alt oder neu, Meldung immer richtig |
+
+Der erste Lauf der Abbruchprüfung meldete Abweichungen an `case-index.sqlite3-shm`. Das ist eine Arbeitsdatei der Datenbank, die der laufende Webdienst selbst neu schreibt; nachgewiesen ist, dass die Übergabe allein sie nicht verändert. Die Prüfung vergleicht dort nur noch Eigentümer und Rechte.
+
+**Abweichung vom Plan:** Es gibt keine eigene Migration `0004`. Der Updater von Alpha 91 lehnt ihm unbekannte Migrationsschritte ab. Die Übergabe läuft deshalb in der Startvorbereitung des Webdienstes. Die Web- und Scan-Units kamen schon mit AP8 und AP9, `0005` entfällt ebenfalls.
+
+Offen aus AP10: echte SD-Karten und Festplatten, Raspberry Pi; der Abbruch nach fünf Minuten Stillstand ist nur als Einzeltest geprüft, nicht mit einem wirklich hängenden Datenträger.
 
 ## Testergebnisse AP9 (Commit `5436dee`)
 
@@ -62,7 +85,6 @@ Die Stufe `linux` lief dafür nicht erneut (nur Tests und `scripts/ci` geändert
 ## Offen aus AP9
 
 - Echte Hardware: Wiederaktivieren eines ausgeworfenen Sticks, Unterspannungsanzeige auf dem Raspberry Pi.
-- Übergabe sehr großer Fallbestände auf langsamen Speichern (AP10).
 - Ein übernommener Webdienst kann weiterhin Fallakten lesen und ändern. Die Verbindung zum Browser ist unverschlüsselt.
 - `scripts/ci/deploy_in_vm.sh` führt keine Systemmigrationen aus und ist für Alpha 92 nicht geeignet.
 
