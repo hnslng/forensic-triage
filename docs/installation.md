@@ -62,10 +62,11 @@ Der Installer prüft die Debian-Familie, keine bestimmte OS-Releaseversion. Rasp
 Der Scanner erhält dafür einen eigenen, möglichst nur lesenden GitHub-Deploy-Key. Persönliche Tokens oder private Schlüssel anderer Rechner gehören nicht auf den Pi.
 
 ```bash
-cd /home/triage
-git clone git@github.com:hnslng/forensic-triage.git
-cd forensic-triage
+sudo git clone git@github.com:hnslng/forensic-triage.git /opt/triagebox
+cd /opt/triagebox
 ```
+
+Ab Alpha 92 läuft die Weboberfläche als eigener Benutzer ohne Rechte und muss das Programm lesen können. In einem privaten Home-Verzeichnis (zum Beispiel `/home/triage`) bricht der Installer deshalb ab.
 
 Keine privaten Schlüssel oder Zugriffstokens im Projektordner speichern. Der per systemd gestartete Updater läuft als **root**. Ein erfolgreicher Git-Zugriff nur als Benutzer `triage` reicht deshalb nicht: Git-Remote, Hostschlüsselvertrauen und nur lesender Deploy-Key müssen auch im Kontext des Update-Dienstes passen. Der Installer richtet diese GitHub-Berechtigung nicht automatisch ein.
 
@@ -84,7 +85,7 @@ Wenn der Scanner keinen GitHub-Zugang erhalten soll, steht ab Alpha 45 ein signi
 ## 2. Installation ausführen
 
 ```bash
-cd /home/triage/forensic-triage
+cd /opt/triagebox
 sudo ./scripts/install_debian.sh
 ```
 
@@ -92,7 +93,7 @@ Danach prüfen:
 
 ```bash
 systemctl is-active forensic-triage-web.service
-/home/triage/forensic-triage/.venv/bin/forensic-triage-web --version
+/opt/triagebox/.venv/bin/forensic-triage-web --version
 ```
 
 ### Web-Entsperrung einrichten (ab Alpha 87)
@@ -100,10 +101,10 @@ systemctl is-active forensic-triage-web.service
 Ohne Passphrase bleibt die Weboberfläche gesperrt. Der Installer fragt sie interaktiv ab. Andernfalls am Gerät (Konsole oder SSH) ausführen:
 
 ```bash
-sudo /home/triage/forensic-triage/.venv/bin/forensic-triage-web-passphrase
+sudo /opt/triagebox/.venv/bin/forensic-triage-web-passphrase
 ```
 
-Gespeichert wird nur ein scrypt-Hash in `/etc/forensic-triage/web-auth.json` (Modus 0600). Die Passphrase muss mindestens 10 Zeichen haben. Es gibt kein Standardpasswort und keine Übertragung über das Netz. Derselbe Befehl ändert die Passphrase; bestehende Sitzungen enden spätestens beim nächsten Dienstneustart. Bei Updates bestehender Installationen ab Alpha 87/88 ist dieser Schritt einmalig nötig. Grenzen (kein HTTPS): [Sicherheitsarchitektur](security-architecture.md).
+Gespeichert wird nur ein scrypt-Hash in `/etc/forensic-triage/web-auth.json` (nur für root und, ab Alpha 92, den Webdienst lesbar). Die Passphrase muss mindestens 10 Zeichen haben. Es gibt kein Standardpasswort und keine Übertragung über das Netz. Derselbe Befehl ändert die Passphrase; bestehende Sitzungen enden spätestens beim nächsten Dienstneustart. Bei Updates bestehender Installationen ab Alpha 87/88 ist dieser Schritt einmalig nötig. Grenzen (kein HTTPS): [Sicherheitsarchitektur](security-architecture.md).
 
 ## 3. Konfiguration anpassen
 
@@ -176,7 +177,7 @@ sudo systemctl start forensic-triage-update@install.service
 sudo systemctl start forensic-triage-update@offline.service  # nur nach zuvor geprüftem Web-Upload
 ```
 
-Die bewusste Online-Installation benötigt ein erreichbares Git-Repository und einen freigegebenen Git-Tag. Der Offline-Dienst erwartet dagegen das ausschließlich vom Webdienst gestreamte, root-geschützte Paket am konfigurierten Übergabepfad; die Oberfläche ist der vorgesehene Bedienweg.
+Die bewusste Online-Installation benötigt ein erreichbares Git-Repository und einen freigegebenen Git-Tag. Der Offline-Dienst erwartet dagegen das ausschließlich vom Webdienst gestreamte, Paket am konfigurierten Übergabepfad; der Updater prüft eine eigene Kopie; die Oberfläche ist der vorgesehene Bedienweg.
 
 Vor größeren Aktualisierungen ist eine verschlüsselte Sicherung der Fallakten vorzusehen. Das Installationsskript verschiebt keine bestehenden Speicherpfade und löscht keine Fallakten.
 

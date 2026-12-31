@@ -10,7 +10,7 @@ Plan: [alpha91-92-plan.md](alpha91-92-plan.md) · Vorgänger: [alpha91-developme
 | 8 | Sichtung ohne volle Rechte: Scan-Benutzer, abgehängte Mounts, TSK-Sandbox ([Einzelheiten](scan-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Medien |
 | 9 | Webdienst ohne root, Aktionen nur über den Helfer ([Einzelheiten](web-service.md)) | **abgeschlossen** in der DEV-VM, ohne echte Hardware |
 | 10 | Übergabe der Falldaten mit Protokoll, fortsetzbar und umkehrbar ([Einzelheiten](web-service.md#übergabe-mit-protokoll)) | **abgeschlossen** in der DEV-VM, ohne echte Hardware |
-| 11 | Gesamtprüfung und Pi-Abnahme | offen |
+| 11 | Gesamtprüfung ([Prüfnachweis](validation-2026-12-31-alpha92.md)) und Pi-Abnahme | Gesamtprüfung in der DEV-VM **abgeschlossen**, Pi-Abnahme offen |
 
 Webdienst, Sichtung, Archivparser und Telefonwerkzeuge laufen ohne root. Root behalten nur der Helfer mit fester Befehlsliste, der Vermittler (Einhängen, Schreibschutz), die Startvorbereitung des Webdienstes und der Updater.
 

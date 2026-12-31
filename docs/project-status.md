@@ -2,7 +2,7 @@
 
 Stand: **22. Oktober 2026 · v0.2.0-alpha.84**, Release-Commit `c171badef3dfc2ffd242313f9c9f11c1406ccf37`.
 
-**In Entwicklung (nicht veröffentlicht): Alpha 91**, Privilegientrennung in zwei Stufen. [Entwicklungsstand und Testergebnisse](alpha91-development-status.md), [Plan](alpha91-92-plan.md).
+**In Entwicklung (nicht veröffentlicht): Alpha 91**, Privilegientrennung in zwei Stufen. [Entwicklungsstand und Testergebnisse](alpha91-development-status.md), [Plan](alpha91-92-plan.md). Darauf aufbauend **Alpha 92** (Webdienst, Sichtung und Telefon-Dienst ohne root): [Entwicklungsstand](alpha92-development-status.md), [Prüfnachweis](validation-2026-12-31-alpha92.md).
 
 **Veröffentlichter Stand: 16.12.2026, v0.2.0-alpha.90.** Brückenrelease mit Updater-Generation 2 (signierte Release-Bäume, deklarative Systemmigrationen, Healthcheck) und Archivparsern in einer unprivilegierten systemd-Sandbox. [Prüfnachweis](validation-2026-12-02-alpha90.md). In einer Linux-VM abgenommen; keine Installation auf LIVE oder Pi, keine Hardware- oder Einsatzfreigabe.
 

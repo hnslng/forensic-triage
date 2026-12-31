@@ -32,8 +32,10 @@ Aus dem lokalen Git-Checkout:
 git archive --format=tar HEAD | ssh \
   -i "$HOME/.ssh/forensic_triage_agent" \
   triage@triagebox.local \
-  'mkdir -p /home/triage/forensic-triage && tar -xf - -C /home/triage/forensic-triage'
+  'tar -xf - -C /opt/triagebox-dev'
 ```
+
+Den Ordner vorher einmal auf der VM anlegen: `sudo install -d -o triage -m 0755 /opt/triagebox-dev`. Ein privates Home-Verzeichnis eignet sich ab Alpha 92 nicht mehr ([Webdienst ohne root](web-service.md#installationsort)).
 
 Nur für einen bewusst getrennten Entwicklungsstand verwenden, nicht zum Überschreiben einer laufenden Pi-Releaseinstallation. Danach den Installer auf dem Testsystem erneut ausführen; seine Konfigurationsmigrationen sind in [Installation](installation.md) beschrieben. Ein gewöhnliches `git archive` enthält keine Git-Historie und unterstützt deshalb nicht den Git-basierten Web-Updater. Für freigegebene Offline-Updates gibt es stattdessen das signierte [`.tbu`-Verfahren](offline-updates.md).
 
