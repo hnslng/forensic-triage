@@ -1532,9 +1532,10 @@ test('starting a case hides the overlay and ending it shows it again', async t =
   await page.locator('#caseNumber').fill('TEST-64');
   await page.locator('#operator').fill('HL');
   await page.locator('#caseStart').click();
-  await page.waitForFunction(() => activeCaseNumber === 'TEST-64');
+  // Ending a case is refused until its start has been completed.
+  await page.waitForFunction(() => activeCaseNumber === 'TEST-64' && !caseSessionTransition);
   assert.equal(await page.locator('#startOverlay').isVisible(), false);
-  await page.evaluate(() => stopCaseSession());
+  assert.equal(await page.evaluate(() => stopCaseSession()), true);
   await page.waitForFunction(() => !activeCaseNumber);
   assert.equal(await page.locator('#startOverlay').isVisible(), true);
 });
@@ -2426,6 +2427,8 @@ test('auto scroll follows new rows and stops when the user scrolls up', async t 
   const autoTop = await page.evaluate(() => document.getElementById('diagConsole').scrollTop);
   assert.ok(autoTop > 0, 'auto scrolling must keep the view at the bottom');
   await page.evaluate(() => { document.getElementById('diagConsole').scrollTop = 0; });
+  // The browser reports scrolling with the next frame; only then has the user "scrolled up".
+  await page.waitForFunction(() => !diagAutoScroll);
   diagPush({ message: 'später' });
   await diagWait(page, 41);
   assert.equal(await page.evaluate(() => document.getElementById('diagConsole').scrollTop), 0, 'auto scroll must not fight the user');
