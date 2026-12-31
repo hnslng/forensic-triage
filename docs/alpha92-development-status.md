@@ -21,7 +21,7 @@ Updates liefen vom Stand `62b771c` (Alpha 91) auf ein signiertes Testrelease die
 | Prüfung | Ergebnis |
 |---|---|
 | pytest macOS | 1091 bestanden, 12 übersprungen |
-| CI-Stufe `full` (DEV) | pytest 1094/9, Chromium 128/128, WebKit 123/128 (vier bekannte Fehler und ein wechselnd fehlschlagender Test, siehe unten); Gesamturteil der Stufe deshalb FAIL |
+| CI-Stufe `full` (DEV) | pytest 1094/9, Chromium 128/128, WebKit 123/128 (vier bekannte Fehler und ein wechselnd fehlschlagender Test); Gesamturteil der Stufe deshalb FAIL, Ursache behoben, siehe Nachtrag |
 | CI-Stufe `linux` (DEV, root) | PASS |
 | Neuinstallation, Rechte, Abläufe über die Oberfläche, Ausbruchsversuche aus der echten Dienst-Unit, Startvorbereitung | 91 von 91 Prüfpunkten, kein Ausbruch erfolgreich |
 | Start mit 50.000 gespeicherten Dateien | Übergabe 1,0 s, danach 0,5 s je Start |
@@ -42,7 +42,22 @@ Durch die Tests gefunden und behoben:
 - Antwortete der Scan-Vermittler sofort und legte auf, konnte seine Antwort verloren gehen („connection closed“). Aufgefallen durch einen selten fehlschlagenden Test.
 - Zwei CI-Schritte prüften die Parser-Sandbox noch in der Umgebung des Webdienstes statt in der des Vermittlers.
 
-WebKit unter Linux: „quality is visible on cards …“ schlug in zwei von vier AP9-Läufen fehl, „metadata combined filters …“ in einem. Beide fielen schon am 01.12.2026 mit Alpha 90 (`75b4639`) auf; Oberfläche und Browsertests sind seit Alpha 89 unverändert, und auf demselben Commit besteht der Lauf auch. Die Ursache ist nicht geklärt. Die Tests stehen bewusst nicht in der Liste bekannter Fehler.
+### Nachtrag: Ursache der WebKit-Fehler (Commit `8f1948b`)
+
+Die vier „bekannten“ und die wechselnden WebKit-Fehler waren Fehler der Tests, nicht der Oberfläche; am Produktcode wurde nichts geändert.
+
+- **Hauptursache:** Die Oberfläche fragt alle 2,5 s den Gerätestatus ab. Die Tests setzten Fall, Gerät oder Medium nur in der Seite, der nachgebildete Server antwortete weiter „kein Fall aktiv“. Die Oberfläche beendete den Fall deshalb mitten im Test. Langsame Läufe (WebKit unter Linux) trafen diesen Moment regelmäßig. Beleg: Mit einer Abfrage alle 150 ms fallen dieselben Tests auch in Chromium aus; kennt der Server den Fall, bestehen 126 von 128. Die Abfrage wird in den Tests jetzt angehalten und gezielt ausgelöst; ein neuer Test prüft ihre Wirkung auf Fallansicht und Dialog.
+- **Automatischer Scanstart** für ein im Test angezeigtes Gerät: in Tests aus, außer ein Test verlangt ihn.
+- **Offline-Upload in WebKit:** Playwright gibt dort den Dateiinhalt nicht heraus. Verglichen werden jetzt die Bytes, die der Browser zum Senden erhält.
+- Zwei Tests warteten nicht auf das Scroll-Ereignis beziehungsweise den abgeschlossenen Fallstart.
+
+| Prüfung auf `8f1948b` | Ergebnis |
+|---|---|
+| CI-Stufe `full` (DEV) | **PASS**: pytest 1094/9, Chromium 129/129, WebKit 129/129 |
+| WebKit unter Last (vier Läufe gleichzeitig), fünf Durchgänge (DEV) | jeweils 129/129; alter Teststand unter gleicher Last: 23 Fehler |
+| macOS | pytest 1091/12, Chromium 129/129, WebKit 129/129 |
+
+Die Stufe `linux` lief dafür nicht erneut (nur Tests und `scripts/ci` geändert). Die Liste bekannter Browserfehler ist leer.
 
 ## Offen aus AP9
 

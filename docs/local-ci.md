@@ -59,7 +59,9 @@ Unterschied zu GitHub: Debian 13 statt `ubuntu-latest`.
 
 ## Bekannte Browserfehler
 
-`scripts/ci/known-failures.json` nennt Tests, die bereits mit früheren Releases fehlschlugen. Sie werden **ausgeführt**, im Bericht einzeln mit Ergebnis eines Einzellaufs aufgeführt und ergeben `PASS_WITH_KNOWN_FAILURES`. Jeder andere Fehler ergibt `FAIL`. Einzige Ausnahme ist der zusätzliche WebKit-Lauf: Schlägt dort ein nicht gelisteter Test im Gesamtlauf fehl und besteht im Einzellauf, lautet das Ergebnis `PASS_UNSTABLE` und der Test wird namentlich genannt (in der Linux-VM trat in jedem Lauf ein anderer solcher Test auf). Chromium, das der Workflow selbst ausführt, bleibt streng. Die Liste ist keine Freigabe; Einträge entfernen, sobald die Ursache behoben ist.
+`scripts/ci/known-failures.json` nennt Tests, die bereits mit früheren Releases fehlschlugen. Sie werden **ausgeführt**, im Bericht einzeln mit Ergebnis eines Einzellaufs aufgeführt und ergeben `PASS_WITH_KNOWN_FAILURES`. Jeder andere Fehler ergibt `FAIL`. Einzige Ausnahme ist der zusätzliche WebKit-Lauf: Schlägt dort ein nicht gelisteter Test im Gesamtlauf fehl und besteht im Einzellauf, lautet das Ergebnis `PASS_UNSTABLE` und der Test wird namentlich genannt (in der Linux-VM trat in jedem Lauf ein anderer solcher Test auf). Chromium, das der Workflow selbst ausführt, bleibt streng. Die Liste ist keine Freigabe; Einträge entfernen, sobald die Ursache behoben ist. Seit 31.12.2026 ist sie leer.
+
+In den Browsertests ist die regelmäßige Statusabfrage der Oberfläche angehalten (`holdStatusPoll`) und der automatische Scanstart aus, weil beide sonst je nach Rechnergeschwindigkeit in einen Test hineinlaufen. Tests, die sie prüfen, lösen sie selbst aus (`runStatusPoll`, `autoScanToggle`).
 
 ## Berichte
 
